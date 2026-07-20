@@ -1,0 +1,274 @@
+from __future__ import annotations
+
+import atexit
+import os
+import re
+import secrets
+from datetime import timedelta
+from functools import wraps
+from pathlib import Path
+from typing import Any, Callable
+
+from flask import (
+    Flask,
+    abort,
+    flash,
+    jsonify,
+    redirect,
+    render_template,
+    request,
+    session,
+    url_for,
+)
+
+from config import load_config, probe_reachable, resolve_profile
+from mail_worker import MailWorker
+from settings_store import SettingsError, SettingsStore, merge_web_settings
+from task_service import TaskService
+
+
+ROOT = Path(__file__).resolve().parents[1]
+DATA = ROOT / "data"
+CONFIG_PATH = os.getenv("CONFIG_PATH", str(ROOT / "config.yaml"))
+SETTINGS_PATH = os.getenv("WEB_SETTINGS_PATH", str(DATA / "settings.enc"))
+
+
+def create_app(test_config: dict[str, Any] | None = None) -> Flask:
+    app = Flask(
+        __name__,
+        template_folder=str(ROOT / "templates"),
+        static_folder=str(ROOT / "static"),
+    )
+    app.config.update(
+        SECRET_KEY=os.getenv("WEB_SESSION_SECRET", ""),
+        SESSION_COOKIE_HTTPONLY=True,
+        SESSION_COOKIE_SAMESITE="Lax",
+        SESSION_COOKIE_SECURE=os.getenv("WEB_COOKIE_SECURE", "false").lower() == "true",
+        PERMANENT_SESSION_LIFETIME=timedelta(hours=8),
+        MAX_CONTENT_LENGTH=64 * 1024,
+    )
+    if test_config:
+        app.config.update(test_config)
+    if not app.config["SECRET_KEY"]:
+        raise RuntimeError("缺少 WEB_SESSION_SECRET")
+
+    defaults = load_config(app.config.get("CONFIG_PATH", CONFIG_PATH))
+    if app.config.get("DEPLOY_MODE"):
+        defaults["deploy_mode"] = app.config["DEPLOY_MODE"]
+    elif os.getenv("DEPLOY_MODE"):
+        defaults["deploy_mode"] = os.getenv("DEPLOY_MODE")
+    store = SettingsStore(
+        app.config.get("SETTINGS_PATH", SETTINGS_PATH),
+        app.config.get("CONFIG_KEY", os.getenv("WEB_CONFIG_KEY", "")),
+        defaults,
+    )
+    store.initialize(
+        app.config.get("ADMIN_PASSWORD", os.getenv("WEB_ADMIN_PASSWORD", ""))
+    )
+    tasks = TaskService(
+        app.config.get("TASK_DB_PATH", DATA / "tasks.db"), store.load, ROOT
+    )
+    mail_worker = MailWorker(store.load, tasks, ROOT)
+    if not app.config.get("TESTING"):
+        # 多 worker 时只在 index=0 启动后台线程,避免多个 MailWorker 抢同一 IMAP 账号。
+        # gunicorn 未设置 WEB_WORKER_INDEX 时默认启动(单 worker 场景兼容)。
+        worker_index = os.getenv("WEB_WORKER_INDEX")
+        if worker_index in (None, "", "0"):
+            # tasks.start() 内部会先把上次遗留的 running/queued 复原成 failed
+            tasks.start()
+            mail_worker.start()
+
+            def _graceful_shutdown() -> None:
+                mail_worker.stop(timeout=3.0)
+                tasks.stop(timeout=8.0)
+
+            atexit.register(_graceful_shutdown)
+
+    app.extensions["settings_store"] = store
+    app.extensions["task_service"] = tasks
+    app.extensions["mail_worker"] = mail_worker
+
+    @app.before_request
+    def ensure_csrf() -> None:
+        if "csrf_token" not in session:
+            session["csrf_token"] = secrets.token_urlsafe(32)
+        if request.method in {"POST", "PUT", "PATCH", "DELETE"}:
+            token = request.form.get("csrf_token") or request.headers.get("X-CSRF-Token")
+            if not token or not secrets.compare_digest(token, session["csrf_token"]):
+                abort(400, "CSRF 校验失败")
+
+    @app.context_processor
+    def template_context() -> dict[str, Any]:
+        return {"csrf_token": session.get("csrf_token", "")}
+
+    def _status_context() -> dict[str, Any]:
+        settings = store.public_view()
+        resolved, profile = resolve_profile(store.load(), settings.get("deploy_mode"))
+        reachable = probe_reachable(
+            profile.get("base_url", ""),
+            profile.get("login_path") or "/MIS/Public/Default.aspx",
+            timeout=2,
+        )
+        return {
+            "settings": settings,
+            "tasks": tasks.recent(),
+            "resolved_mode": resolved,
+            "resolved_base_url": profile.get("base_url") or "",
+            "mis_reachable": reachable,
+            "mail_status": mail_worker.status,
+            "mail_error": mail_worker.last_error,
+        }
+
+    @app.get("/login")
+    def login_page():
+        if session.get("authenticated"):
+            return redirect(url_for("overview"))
+        return render_template("login.html")
+
+    @app.post("/login")
+    def login_submit():
+        password = request.form.get("password", "")
+        if store.verify_admin(password):
+            session.clear()
+            session["authenticated"] = True
+            session["csrf_token"] = secrets.token_urlsafe(32)
+            session.permanent = True
+            return redirect(url_for("overview"))
+        flash("管理密码错误", "error")
+        return render_template("login.html"), 401
+
+    @app.post("/logout")
+    @_login_required
+    def logout():
+        session.clear()
+        return redirect(url_for("login_page"))
+
+    @app.get("/")
+    @_login_required
+    def overview():
+        ctx = _status_context()
+        return render_template("overview.html", active_nav="overview", **ctx)
+
+    @app.get("/approve")
+    @_login_required
+    def approve_page():
+        return render_template("approve.html", active_nav="approve")
+
+    @app.get("/history")
+    @_login_required
+    def history_page():
+        return render_template(
+            "history.html",
+            active_nav="history",
+            tasks=tasks.recent(),
+        )
+
+    SETTINGS_SECTIONS = {
+        "network": {
+            "title": "网络路由",
+            "desc": "配置部署模式、内网/外网 MIS 地址与验证码开关。",
+            "index": "04A / NETWORK",
+        },
+        "mis": {
+            "title": "MIS 账号",
+            "desc": "配置 AD 登录账号。密码留空将保留已加密保存的值。",
+            "index": "04B / MIS",
+        },
+        "mail": {
+            "title": "企业邮箱",
+            "desc": "配置 IMAP 与邮件自动承认轮询。",
+            "index": "04C / MAIL",
+        },
+        "security": {
+            "title": "控制台安全",
+            "desc": "修改 Web 管理密码。",
+            "index": "04D / SECURITY",
+        },
+    }
+
+    def _render_settings(section: str):
+        meta = SETTINGS_SECTIONS[section]
+        return render_template(
+            "settings.html",
+            active_nav="settings",
+            settings_section=section,
+            section_title=meta["title"],
+            section_desc=meta["desc"],
+            section_index=meta["index"],
+            settings=store.public_view(),
+        )
+
+    @app.get("/settings")
+    @_login_required
+    def settings_page():
+        return redirect(url_for("settings_section", section="network"))
+
+    @app.get("/settings/<section>")
+    @_login_required
+    def settings_section(section: str):
+        if section not in SETTINGS_SECTIONS:
+            abort(404)
+        return _render_settings(section)
+
+    @app.post("/settings/<section>")
+    @_login_required
+    def save_settings_section(section: str):
+        if section not in SETTINGS_SECTIONS:
+            abort(404)
+        try:
+            if section == "security":
+                new_admin_password = request.form.get("new_admin_password", "")
+                if not new_admin_password:
+                    raise SettingsError("请输入新的管理密码")
+                store.change_admin_password(new_admin_password)
+                flash("管理密码已更新", "success")
+            else:
+                updated = merge_web_settings(
+                    store.load(), request.form.to_dict(), section=section
+                )
+                store.save(updated)
+                flash(f"{SETTINGS_SECTIONS[section]['title']}已保存", "success")
+        except SettingsError as exc:
+            flash(str(exc), "error")
+        return redirect(url_for("settings_section", section=section))
+
+    @app.post("/tasks")
+    @_login_required
+    def create_task():
+        material_code = request.form.get("material_code", "").strip().upper()
+        confirmed_code = request.form.get("confirmed_code", "").strip().upper()
+        if not re.fullmatch(r"[A-Z0-9]+(?:-[A-Z0-9]+)+", material_code):
+            return jsonify({"ok": False, "error": "料号格式无效"}), 400
+        if confirmed_code != material_code:
+            return jsonify({"ok": False, "error": "二次确认料号不一致"}), 400
+        task_id = tasks.submit(material_code, "web")
+        return jsonify({"ok": True, "task_id": task_id}), 202
+
+    @app.get("/api/tasks/<task_id>")
+    @_login_required
+    def task_detail(task_id: str):
+        task = tasks.get(task_id)
+        if not task:
+            return jsonify({"ok": False, "error": "任务不存在"}), 404
+        return jsonify({"ok": True, "task": task})
+
+    @app.get("/api/tasks")
+    @_login_required
+    def task_list():
+        return jsonify({"ok": True, "tasks": tasks.recent()})
+
+    @app.get("/healthz")
+    def healthz():
+        return jsonify({"status": "ok"})
+
+    return app
+
+
+def _login_required(view: Callable):
+    @wraps(view)
+    def wrapped(*args, **kwargs):
+        if not session.get("authenticated"):
+            return redirect(url_for("login_page"))
+        return view(*args, **kwargs)
+
+    return wrapped

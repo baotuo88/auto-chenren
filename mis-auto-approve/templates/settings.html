@@ -1,0 +1,150 @@
+{% extends "base.html" %}
+{% block title %}{{ section_title }} · 运行配置{% endblock %}
+{% block section_index %}{{ section_index }}{% endblock %}
+{% block page_title %}{{ section_title }}{% endblock %}
+{% block page_desc %}{{ section_desc }}{% endblock %}
+
+{% block content %}
+<section class="settings-layout">
+  <nav class="settings-nav" aria-label="配置分组">
+    <a class="settings-nav-item {% if settings_section == 'network' %}active{% endif %}" href="{{ url_for('settings_section', section='network') }}">
+      <strong>网络路由</strong>
+      <span>/settings/network</span>
+    </a>
+    <a class="settings-nav-item {% if settings_section == 'mis' %}active{% endif %}" href="{{ url_for('settings_section', section='mis') }}">
+      <strong>MIS 账号</strong>
+      <span>/settings/mis</span>
+    </a>
+    <a class="settings-nav-item {% if settings_section == 'mail' %}active{% endif %}" href="{{ url_for('settings_section', section='mail') }}">
+      <strong>企业邮箱</strong>
+      <span>/settings/mail</span>
+    </a>
+    <a class="settings-nav-item {% if settings_section == 'security' %}active{% endif %}" href="{{ url_for('settings_section', section='security') }}">
+      <strong>控制台安全</strong>
+      <span>/settings/security</span>
+    </a>
+  </nav>
+
+  <section class="panel settings-panel">
+    <form method="post" action="{{ url_for('save_settings_section', section=settings_section) }}" class="settings-form">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+
+      {% if settings_section == 'network' %}
+      <div class="form-block">
+        <h2>部署模式</h2>
+        <p class="field-hint">自动模式优先内网，不可达时切换外网。</p>
+        <div class="segmented">
+          {% for value, label in [('auto','自动'),('internal','内网'),('public','外网')] %}
+          <label>
+            <input type="radio" name="deploy_mode" value="{{ value }}" {{ 'checked' if settings.deploy_mode == value }}>
+            <span>{{ label }}</span>
+          </label>
+          {% endfor %}
+        </div>
+      </div>
+
+      <div class="form-block">
+        <h2>内网档案</h2>
+        <div class="form-grid">
+          <label>内网地址<input name="internal_base_url" value="{{ settings.profiles.internal.base_url }}" required></label>
+          <label class="check-field">
+            <span>验证码</span>
+            <label class="toggle-row inline-toggle">
+              <input type="checkbox" name="internal_captcha" {{ 'checked' if settings.profiles.internal.captcha }}>
+              <span>启用</span>
+            </label>
+          </label>
+        </div>
+      </div>
+
+      <div class="form-block">
+        <h2>外网档案</h2>
+        <div class="form-grid">
+          <label>外网地址<input name="public_base_url" value="{{ settings.profiles.public.base_url }}" required></label>
+          <label class="check-field">
+            <span>验证码</span>
+            <label class="toggle-row inline-toggle">
+              <input type="checkbox" name="public_captcha" {{ 'checked' if settings.profiles.public.captcha }}>
+              <span>启用</span>
+            </label>
+          </label>
+        </div>
+      </div>
+      {% elif settings_section == 'mis' %}
+      <div class="form-block">
+        <h2>AD 登录信息</h2>
+        <p class="field-hint">使用公司电脑 AD 账号登录 MIS。</p>
+        <div class="form-grid">
+          <label>AD 用户名<input name="mis_username" value="{{ settings.credentials.username }}" required></label>
+          <label>AD 密码<input name="mis_password" type="password" placeholder="{{ '已加密保存，留空保持' if settings.credentials.password_configured else '请输入密码' }}"></label>
+        </div>
+      </div>
+      {% elif settings_section == 'mail' %}
+      <div class="form-block">
+        <h2>自动承认开关</h2>
+        <label class="toggle-row">
+          <input type="checkbox" name="mail_enabled" {{ 'checked' if settings.mail.enabled }}>
+          <span>启用邮件自动承认</span>
+        </label>
+      </div>
+      <div class="form-block">
+        <h2>IMAP 连接</h2>
+        <div class="form-grid three">
+          <label>IMAP 地址<input name="imap_host" value="{{ settings.mail.imap_host }}"></label>
+          <label>端口<input name="imap_port" type="number" min="1" max="65535" value="{{ settings.mail.imap_port }}"></label>
+          <label>文件夹<input name="mail_folder" value="{{ settings.mail.folder }}"></label>
+        </div>
+      </div>
+      <div class="form-block">
+        <h2>邮箱账号</h2>
+        <div class="form-grid">
+          <label>邮箱账号<input name="mail_username" value="{{ settings.mail.username }}"></label>
+          <label>邮箱授权码<input name="mail_password" type="password" placeholder="{{ '已加密保存，留空保持' if settings.mail.password_configured else '请输入授权码' }}"></label>
+        </div>
+      </div>
+      <div class="form-block">
+        <h2>轮询间隔</h2>
+        <p class="field-hint">保存后下一轮检查立即按新间隔执行。允许 15–3600 秒（约 15 秒到 1 小时）。</p>
+        <div class="form-grid">
+          <label>
+            间隔（秒）
+            <input
+              id="poll_interval_sec"
+              name="poll_interval_sec"
+              type="number"
+              min="15"
+              max="3600"
+              step="1"
+              value="{{ settings.mail.poll_interval_sec }}"
+              required
+            >
+          </label>
+          <div class="check-field">
+            <span>常用间隔</span>
+            <div class="preset-row" role="group" aria-label="常用轮询间隔">
+              {% for sec, label in [(30,'30 秒'),(60,'1 分钟'),(120,'2 分钟'),(300,'5 分钟'),(600,'10 分钟')] %}
+              <button
+                type="button"
+                class="preset-btn {% if settings.mail.poll_interval_sec == sec %}active{% endif %}"
+                data-poll-sec="{{ sec }}"
+              >{{ label }}</button>
+              {% endfor %}
+            </div>
+          </div>
+        </div>
+      </div>
+      {% elif settings_section == 'security' %}
+      <div class="form-block">
+        <h2>管理密码</h2>
+        <p class="field-hint">至少 10 位，修改后需使用新密码重新登录。</p>
+        <label>新管理员密码<input name="new_admin_password" type="password" minlength="10" required placeholder="请输入新管理密码"></label>
+      </div>
+      {% endif %}
+
+      <div class="form-actions">
+        <button class="primary" type="submit">保存当前分组</button>
+      </div>
+    </form>
+  </section>
+</section>
+{% endblock %}

@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}MIS 自动承认控制台{% endblock %}</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='app.css') }}">
+</head>
+<body class="app-body">
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div class="sidebar-brand">
+        <span class="brand-mark">CM</span>
+        <div>
+          <strong>MIS 控制台</strong>
+          <small>料号自动承认</small>
+        </div>
+      </div>
+      <nav class="sidebar-nav">
+        <a class="nav-item {% if active_nav == 'overview' %}active{% endif %}" href="{{ url_for('overview') }}">
+          <span class="nav-index">01</span>
+          <span>运行总览</span>
+        </a>
+        <a class="nav-item {% if active_nav == 'approve' %}active{% endif %}" href="{{ url_for('approve_page') }}">
+          <span class="nav-index">02</span>
+          <span>手工承认</span>
+        </a>
+        <a class="nav-item {% if active_nav == 'history' %}active{% endif %}" href="{{ url_for('history_page') }}">
+          <span class="nav-index">03</span>
+          <span>任务记录</span>
+        </a>
+        <a class="nav-item {% if active_nav == 'settings' %}active{% endif %}" href="{{ url_for('settings_section', section='network') }}">
+          <span class="nav-index">04</span>
+          <span>运行配置</span>
+        </a>
+      </nav>
+      <div class="sidebar-foot">
+        <form method="post" action="{{ url_for('logout') }}">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <button class="text-button" type="submit">退出登录</button>
+        </form>
+      </div>
+    </aside>
+
+    <div class="content-area">
+      <header class="content-header">
+        <div>
+          <span class="section-index">{% block section_index %}{% endblock %}</span>
+          <h1>{% block page_title %}{% endblock %}</h1>
+          <p class="page-desc">{% block page_desc %}{% endblock %}</p>
+        </div>
+        {% block header_actions %}{% endblock %}
+      </header>
+
+      {% with messages = get_flashed_messages(with_categories=true) %}
+        {% for category, message in messages %}
+          <div class="notice global {{ category }}">{{ message }}</div>
+        {% endfor %}
+      {% endwith %}
+
+      <main class="page-main">
+        {% block content %}{% endblock %}
+      </main>
+    </div>
+  </div>
+
+  {% block dialogs %}{% endblock %}
+  <script>window.APP_CSRF = {{ csrf_token | tojson }};</script>
+  <script src="{{ url_for('static', filename='app.js') }}"></script>
+  {% block scripts %}{% endblock %}
+</body>
+</html>

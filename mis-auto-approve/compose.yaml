@@ -1,0 +1,29 @@
+services:
+  mis-auto-approve:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: mis-auto-approve:latest
+    container_name: mis-auto-approve
+    restart: unless-stopped
+    init: true
+    env_file:
+      - .env
+    environment:
+      DEPLOY_MODE: ${DEPLOY_MODE:-auto}
+      CONFIG_PATH: /app/config.yaml
+      TZ: Asia/Shanghai
+    volumes:
+      - ./config.yaml:/app/config.yaml:ro
+      - ./data:/app/data
+    ports:
+      - "${WEB_PORT:-3011}:8080"
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=5)"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+    security_opt:
+      - no-new-privileges:true
+    shm_size: 512mb

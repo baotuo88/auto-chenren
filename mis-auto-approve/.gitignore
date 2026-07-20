@@ -1,0 +1,11 @@
+.env
+config.yaml
+.venv/
+__pycache__/
+*.pyc
+data/*.png
+data/*.json
+data/*.txt
+data/*.log
+!data/.gitkeep
+compose.override.yaml

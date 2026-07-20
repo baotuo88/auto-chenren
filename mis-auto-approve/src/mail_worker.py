@@ -1,0 +1,69 @@
+from __future__ import annotations
+
+import logging
+import threading
+from pathlib import Path
+from typing import Any, Callable
+
+from mail_parser import fetch_pending_mails, load_processed
+from task_service import TaskService
+
+logger = logging.getLogger(__name__)
+
+
+class MailWorker:
+    def __init__(
+        self,
+        settings_supplier: Callable[[], dict[str, Any]],
+        tasks: TaskService,
+        root: Path,
+    ):
+        self.settings_supplier = settings_supplier
+        self.tasks = tasks
+        self.root = root
+        self.status = "等待启动"
+        self.last_error = ""
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def start(self) -> None:
+        if self._thread and self._thread.is_alive():
+            return
+        self._stop.clear()
+        self._thread = threading.Thread(target=self._run, name="mail-worker", daemon=True)
+        self._thread.start()
+
+    def stop(self, timeout: float = 5.0) -> None:
+        self._stop.set()
+        if self._thread and self._thread.is_alive():
+            self._thread.join(timeout=timeout)
+        self.status = "邮件轮询已停止"
+
+    def _run(self) -> None:
+        while not self._stop.is_set():
+            interval = 60
+            try:
+                cfg = self.settings_supplier()
+                mail = cfg.get("mail") or {}
+                interval = max(15, int(mail.get("poll_interval_sec") or 60))
+                if not mail.get("enabled"):
+                    self.status = "邮件轮询已关闭"
+                else:
+                    self.status = "正在检查邮箱"
+                    processed_path = Path(mail.get("processed_file") or "data/processed_uids.txt")
+                    if not processed_path.is_absolute():
+                        processed_path = self.root / processed_path
+                    known = load_processed(processed_path)
+                    max_retries = int(mail.get("max_failed_retries") or 3)
+                    skip_uids = self.tasks.known_mail_uids(max_retries)
+                    for item in fetch_pending_mails(cfg):
+                        if str(item.uid) in known or item.uid in skip_uids:
+                            continue
+                        self.tasks.submit(item.material_code, "mail", item.uid)
+                    self.status = "邮件轮询正常"
+                    self.last_error = ""
+            except Exception as exc:  # noqa: BLE001
+                logger.exception("邮箱轮询失败")
+                self.status = "邮件轮询失败"
+                self.last_error = str(exc)[:500]
+            self._stop.wait(interval)

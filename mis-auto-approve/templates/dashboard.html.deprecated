@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>MIS 自动承认控制台</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='app.css') }}">
+</head>
+<body>
+  <header class="topbar">
+    <div>
+      <span class="brand-mark">CM</span>
+      <span class="brand-name">MIS AUTO APPROVE</span>
+    </div>
+    <nav>
+      <a href="#execute">执行</a>
+      <a href="#history">记录</a>
+      <a href="#settings">配置</a>
+      <form method="post" action="{{ url_for('logout') }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <button class="text-button" type="submit">退出</button>
+      </form>
+    </nav>
+  </header>
+
+  <main>
+    {% with messages = get_flashed_messages(with_categories=true) %}
+      {% for category, message in messages %}
+        <div class="notice global {{ category }}">{{ message }}</div>
+      {% endfor %}
+    {% endwith %}
+
+    <section class="status-band">
+      <div class="status-title">
+        <span class="section-index">SYSTEM / LIVE</span>
+        <h1>运行控制台</h1>
+        <p>邮件触发与手工承认使用同一条安全执行链路。</p>
+      </div>
+      <div class="metric">
+        <span>当前路由</span>
+        <strong>{{ resolved_mode | upper }}</strong>
+        <small>{{ resolved_base_url }}</small>
+      </div>
+      <div class="metric">
+        <span>MIS 状态</span>
+        <strong class="{{ 'ok' if mis_reachable else 'bad' }}">{{ '可访问' if mis_reachable else '连接失败' }}</strong>
+        <small>登录入口健康检查</small>
+      </div>
+      <div class="metric">
+        <span>邮箱监听</span>
+        <strong class="{{ 'ok' if '正常' in mail_status else '' }}">{{ mail_status }}</strong>
+        <small>{{ mail_error or ('每 ' ~ settings.mail.poll_interval_sec ~ ' 秒检查') }}</small>
+      </div>
+    </section>
+
+    <section id="execute" class="work-section execute-layout">
+      <div class="section-heading">
+        <span class="section-index">01 / EXECUTE</span>
+        <h2>手工料号承认</h2>
+        <p>输入料号后核对一次，任务将在后台立即执行。</p>
+      </div>
+      <form id="approve-form" class="approve-form">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <label for="material-code">物料代码</label>
+        <div class="command-row">
+          <input id="material-code" name="material_code" type="text" placeholder="WH-A020-CN234" autocomplete="off" required pattern="[A-Za-z0-9]+(-[A-Za-z0-9]+)+">
+          <button class="primary" type="submit">校验并执行</button>
+        </div>
+        <p class="field-hint">承认前会显示目标料号进行二次确认。</p>
+      </form>
+      <div id="active-task" class="active-task" hidden>
+        <span id="task-state" class="task-state queued">排队中</span>
+        <strong id="task-code"></strong>
+        <p id="task-message">等待执行</p>
+      </div>
+    </section>
+
+    <section id="history" class="work-section">
+      <div class="section-heading inline-heading">
+        <div>
+          <span class="section-index">02 / HISTORY</span>
+          <h2>最近任务</h2>
+        </div>
+        <button id="refresh-tasks" class="secondary" type="button">刷新记录</button>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>料号</th><th>来源</th><th>状态</th><th>结果</th><th>更新时间</th></tr></thead>
+          <tbody id="task-table">
+          {% for task in tasks %}
+            <tr>
+              <td class="mono">{{ task.material_code }}</td>
+              <td>{{ 'Web 手工' if task.source == 'web' else '企业邮箱' }}</td>
+              <td><span class="task-state {{ task.status }}">{{ {'queued':'排队中','running':'执行中','success':'成功','failed':'失败'}[task.status] }}</span></td>
+              <td>{{ task.message }}</td>
+              <td class="mono subdued">{{ task.updated_at }}</td>
+            </tr>
+          {% else %}
+            <tr><td colspan="5" class="empty">暂无执行记录</td></tr>
+          {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="settings" class="work-section settings-section">
+      <div class="section-heading">
+        <span class="section-index">03 / SETTINGS</span>
+        <h2>运行配置</h2>
+        <p>密码留空将保留当前已加密保存的值。</p>
+      </div>
+      <form method="post" action="{{ url_for('save_settings') }}" class="settings-form">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <fieldset>
+          <legend>网络路由</legend>
+          <div class="segmented">
+            {% for value, label in [('auto','自动'),('internal','内网'),('public','外网')] %}
+              <label><input type="radio" name="deploy_mode" value="{{ value }}" {{ 'checked' if settings.deploy_mode == value }}><span>{{ label }}</span></label>
+            {% endfor %}
+          </div>
+          <div class="form-grid">
+            <label>内网地址<input name="internal_base_url" value="{{ settings.profiles.internal.base_url }}" required></label>
+            <label>外网地址<input name="public_base_url" value="{{ settings.profiles.public.base_url }}" required></label>
+          </div>
+          <div class="check-row">
+            <label><input type="checkbox" name="internal_captcha" {{ 'checked' if settings.profiles.internal.captcha }}> 内网验证码</label>
+            <label><input type="checkbox" name="public_captcha" {{ 'checked' if settings.profiles.public.captcha }}> 外网验证码</label>
+          </div>
+        </fieldset>
+
+        <fieldset>
+          <legend>MIS 账号</legend>
+          <div class="form-grid">
+            <label>AD 用户名<input name="mis_username" value="{{ settings.credentials.username }}" required></label>
+            <label>AD 密码<input name="mis_password" type="password" placeholder="{{ '已加密保存，留空保持' if settings.credentials.password_configured else '请输入密码' }}"></label>
+          </div>
+        </fieldset>
+
+        <fieldset>
+          <legend>企业邮箱</legend>
+          <label class="toggle-row"><input type="checkbox" name="mail_enabled" {{ 'checked' if settings.mail.enabled }}><span>启用邮件自动承认</span></label>
+          <div class="form-grid three">
+            <label>IMAP 地址<input name="imap_host" value="{{ settings.mail.imap_host }}"></label>
+            <label>端口<input name="imap_port" type="number" min="1" max="65535" value="{{ settings.mail.imap_port }}"></label>
+            <label>文件夹<input name="mail_folder" value="{{ settings.mail.folder }}"></label>
+            <label>邮箱账号<input name="mail_username" value="{{ settings.mail.username }}"></label>
+            <label>邮箱授权码<input name="mail_password" type="password" placeholder="{{ '已加密保存，留空保持' if settings.mail.password_configured else '请输入授权码' }}"></label>
+            <label>轮询秒数<input name="poll_interval_sec" type="number" min="15" max="3600" value="{{ settings.mail.poll_interval_sec }}"></label>
+          </div>
+        </fieldset>
+
+        <fieldset>
+          <legend>控制台安全</legend>
+          <label>新管理员密码<input name="new_admin_password" type="password" minlength="10" placeholder="留空保持当前密码"></label>
+        </fieldset>
+        <button class="primary" type="submit">保存全部配置</button>
+      </form>
+    </section>
+  </main>
+
+  <dialog id="confirm-dialog">
+    <form method="dialog">
+      <span class="section-index">CONFIRM ACTION</span>
+      <h2>确认承认料号</h2>
+      <p>系统将登录 MIS 并把以下料号更新为“已承认”。</p>
+      <strong id="confirm-code" class="confirm-code"></strong>
+      <div class="dialog-actions">
+        <button value="cancel" class="secondary">取消</button>
+        <button id="confirm-submit" value="confirm" class="primary">确认执行</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script>window.APP_CSRF = {{ csrf_token | tojson }};</script>
+  <script src="{{ url_for('static', filename='app.js') }}"></script>
+</body>
+</html>

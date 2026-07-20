@@ -1,0 +1,87 @@
+from __future__ import annotations
+
+import sqlite3
+from pathlib import Path
+
+from task_service import TaskService
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def _make_service(tmp_path) -> TaskService:
+    """构造一个不启动后台线程的 TaskService。"""
+    return TaskService(
+        db_path=tmp_path / "tasks.db",
+        settings_supplier=lambda: {},
+        root=tmp_path,
+    )
+
+
+def _raw_status(db_path: Path, task_id: str) -> str:
+    with sqlite3.connect(db_path) as conn:
+        row = conn.execute(
+            "SELECT status FROM tasks WHERE id = ?", (task_id,)
+        ).fetchone()
+    return row[0] if row else ""
+
+
+def test_submit_creates_queued_task(tmp_path):
+    svc = _make_service(tmp_path)
+    task_id = svc.submit("WH-A020-CN234", "web")
+    task = svc.get(task_id)
+    assert task is not None
+    assert task["status"] == "queued"
+    assert task["material_code"] == "WH-A020-CN234"
+
+
+def test_queued_mail_uids_ignores_failed(tmp_path):
+    svc = _make_service(tmp_path)
+    tid_ok = svc.submit("WH-A020-CN234", "mail", mail_uid=1001)
+    tid_fail = svc.submit("WH-A020-CN235", "mail", mail_uid=1002)
+    svc._update(tid_fail, "failed", "boom")
+
+    active = svc.queued_mail_uids()
+    assert 1001 in active
+    assert 1002 not in active
+
+
+def test_known_mail_uids_skips_failed_over_threshold(tmp_path):
+    svc = _make_service(tmp_path)
+    # 同一 mail_uid 失败三次
+    for _ in range(3):
+        tid = svc.submit("WH-A020-CN235", "mail", mail_uid=2001)
+        svc._update(tid, "failed", "boom")
+    # 另一个只失败两次
+    for _ in range(2):
+        tid = svc.submit("WH-A020-CN236", "mail", mail_uid=2002)
+        svc._update(tid, "failed", "boom")
+
+    skip = svc.known_mail_uids(max_failed_retries=3)
+    assert 2001 in skip, "达到失败上限的 UID 应被跳过"
+    assert 2002 not in skip, "未达到上限的仍可以重投"
+
+
+def test_known_mail_uids_includes_active(tmp_path):
+    svc = _make_service(tmp_path)
+    svc.submit("WH-A020-CN234", "mail", mail_uid=3001)  # queued
+    skip = svc.known_mail_uids(max_failed_retries=3)
+    assert 3001 in skip
+
+
+def test_recover_orphaned_running_flips_stuck_rows(tmp_path):
+    svc = _make_service(tmp_path)
+    tid_running = svc.submit("WH-A020-CN234", "web")
+    tid_queued = svc.submit("WH-A020-CN235", "web")
+    svc._update(tid_running, "running", "in flight")
+    # queued 也应该被复原,否则进程重启后 UI 显示排队但永远不会被消费
+    svc._recover_orphaned_running()
+
+    assert _raw_status(svc.db_path, tid_running) == "failed"
+    assert _raw_status(svc.db_path, tid_queued) == "failed"
+
+
+def test_stop_is_noop_when_not_started(tmp_path):
+    svc = _make_service(tmp_path)
+    # 不应抛异常
+    svc.stop(timeout=0.1)

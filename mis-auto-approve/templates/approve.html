@@ -1,0 +1,49 @@
+{% extends "base.html" %}
+{% block title %}手工承认 · MIS 控制台{% endblock %}
+{% block section_index %}02 / EXECUTE{% endblock %}
+{% block page_title %}手工承认{% endblock %}
+{% block page_desc %}输入料号，二次确认后提交到后台执行队列。{% endblock %}
+
+{% block content %}
+<section class="panel approve-panel">
+  <form id="approve-form" class="approve-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label for="material-code">物料代码</label>
+    <div class="command-row">
+      <input id="material-code" name="material_code" type="text" placeholder="WH-A020-CN234" autocomplete="off" required pattern="[A-Za-z0-9]+(-[A-Za-z0-9]+)+">
+      <button class="primary" type="submit">校验并执行</button>
+    </div>
+    <p class="field-hint">承认前会弹出确认框，核对料号后再提交。</p>
+  </form>
+
+  <div id="active-task" class="active-task" hidden>
+    <span id="task-state" class="task-state queued">排队中</span>
+    <strong id="task-code"></strong>
+    <p id="task-message">等待执行</p>
+  </div>
+</section>
+
+<section class="panel tip-panel">
+  <h2>执行说明</h2>
+  <ul class="tip-list">
+    <li>任务串行执行，避免多个 Playwright 会话冲突。</li>
+    <li>若料号已是“已承认”，系统返回成功并跳过重复提交。</li>
+    <li>可在「任务记录」查看完整历史与失败原因。</li>
+  </ul>
+</section>
+{% endblock %}
+
+{% block dialogs %}
+<dialog id="confirm-dialog">
+  <form method="dialog">
+    <span class="section-index">CONFIRM ACTION</span>
+    <h2>确认承认料号</h2>
+    <p>系统将登录 MIS 并把以下料号更新为“已承认”。</p>
+    <strong id="confirm-code" class="confirm-code"></strong>
+    <div class="dialog-actions">
+      <button value="cancel" class="secondary">取消</button>
+      <button id="confirm-submit" value="confirm" class="primary">确认执行</button>
+    </div>
+  </form>
+</dialog>
+{% endblock %}

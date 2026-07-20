@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{% block title %}任务记录 · MIS 控制台{% endblock %}
+{% block section_index %}03 / HISTORY{% endblock %}
+{% block page_title %}任务记录{% endblock %}
+{% block page_desc %}查看 Web 手工与企业邮箱触发的承认任务。{% endblock %}
+
+{% block header_actions %}
+<button id="refresh-tasks" class="secondary" type="button">刷新记录</button>
+{% endblock %}
+
+{% block content %}
+<section class="panel">
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>料号</th>
+          <th>来源</th>
+          <th>状态</th>
+          <th>结果</th>
+          <th>更新时间</th>
+        </tr>
+      </thead>
+      <tbody id="task-table">
+        {% for task in tasks %}
+        <tr>
+          <td class="mono">{{ task.material_code }}</td>
+          <td>{{ 'Web 手工' if task.source == 'web' else '企业邮箱' }}</td>
+          <td><span class="task-state {{ task.status }}">{{ {'queued':'排队中','running':'执行中','success':'成功','failed':'失败'}[task.status] }}</span></td>
+          <td>{{ task.message }}</td>
+          <td class="mono subdued">{{ task.updated_at }}</td>
+        </tr>
+        {% else %}
+        <tr><td colspan="5" class="empty">暂无执行记录</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endblock %}

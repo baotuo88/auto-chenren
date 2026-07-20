@@ -1,0 +1,66 @@
+# 复制为 config.yaml：cp config.example.yaml config.yaml
+# 账号密码请写到 .env，不要写进本文件
+
+# 部署环境：internal | public | auto
+# auto：优先探测内网，不通则外网
+deploy_mode: "auto"
+
+# 内网档案（公司局域网 / 能访问 192.168.9.9 的机器）
+profiles:
+  internal:
+    base_url: "http://192.168.9.9"
+    login_path: "/MIS/Public/Default.aspx"
+    home_path: "/MIS/User/Default.aspx"
+    # 登录后「料号承认」页完整 URL，相对路径会自动拼 base_url
+    approve_page_url: "/MIS/Manager/ERP/ComponentManageAccept.aspx"
+    # 内网通常无验证码
+    captcha: false
+    headless: true
+    timeout_ms: 30000
+    login_retries: 2
+
+  # 外网档案（公网机器 / 无法进内网时）
+  public:
+    base_url: "http://www.cusmade.xyz:8008"
+    login_path: "/MIS/Public/Default.aspx"
+    home_path: "/MIS/User/Default.aspx"
+    approve_page_url: "/MIS/Manager/ERP/ComponentManageAccept.aspx"
+    # 外网有图形验证码
+    captcha: true
+    headless: true
+    timeout_ms: 45000
+    # 验证码 OCR 失败时重试次数
+    login_retries: 5
+
+# 账号：优先读环境变量 MIS_USERNAME / MIS_PASSWORD
+credentials:
+  username: ""
+  password: ""
+
+# 企业微信邮箱 / 任意 IMAP
+mail:
+  enabled: false
+  imap_host: "imap.exmail.qq.com"
+  imap_port: 993
+  username: ""
+  password: ""
+  folder: "INBOX"
+  subject_keywords:
+    - "需要承认"
+    - "料号承认"
+  material_code_regex: "物料代码[：:]\\s*([A-Z0-9\\-]+)"
+  processed_file: "data/processed_uids.txt"
+  poll_interval_sec: 60
+
+# 承认页选择器（登录后打开承认页用 F12 补全；也可发截图给我填）
+selectors:
+  search_input: ""
+  search_button: ""
+  approve_button_text: "承认"
+  confirm_button_text: "确定"
+  success_keywords:
+    - "成功"
+    - "已承认"
+
+notify:
+  log_file: "data/run.log"

@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>MIS 自动承认控制台</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='app.css') }}">
+</head>
+<body class="login-page">
+  <main class="login-shell">
+    <section class="login-brand">
+      <p class="eyebrow">CUSMADE OPERATIONS</p>
+      <h1>料号承认<br>自动化控制台</h1>
+      <p>统一管理企业邮箱监听、内外网路由和 MIS 承认任务。</p>
+    </section>
+    <section class="login-panel">
+      <div>
+        <span class="section-index">01 / ACCESS</span>
+        <h2>管理员登录</h2>
+      </div>
+      {% with messages = get_flashed_messages(with_categories=true) %}
+        {% for category, message in messages %}
+          <div class="notice {{ category }}">{{ message }}</div>
+        {% endfor %}
+      {% endwith %}
+      <form method="post" action="{{ url_for('login_submit') }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <label for="password">管理密码</label>
+        <input id="password" name="password" type="password" autocomplete="current-password" required autofocus>
+        <button class="primary full" type="submit">进入控制台</button>
+      </form>
+    </section>
+  </main>
+</body>
+</html>

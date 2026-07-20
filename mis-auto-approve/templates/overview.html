@@ -1,0 +1,83 @@
+{% extends "base.html" %}
+{% block title %}运行总览 · MIS 控制台{% endblock %}
+{% block section_index %}SYSTEM / LIVE{% endblock %}
+{% block page_title %}运行总览{% endblock %}
+{% block page_desc %}查看当前路由、MIS 可达性和邮箱监听状态。{% endblock %}
+
+{% block content %}
+<section class="metric-grid">
+  <article class="metric-card">
+    <span>当前路由</span>
+    <strong>{{ resolved_mode | upper }}</strong>
+    <small>{{ resolved_base_url }}</small>
+  </article>
+  <article class="metric-card">
+    <span>MIS 状态</span>
+    <strong class="{{ 'ok' if mis_reachable else 'bad' }}">{{ '可访问' if mis_reachable else '连接失败' }}</strong>
+    <small>登录入口健康检查</small>
+  </article>
+  <article class="metric-card">
+    <span>邮箱监听</span>
+    <strong class="{{ 'ok' if '正常' in mail_status else '' }}">{{ mail_status }}</strong>
+    <small>{{ mail_error or ('每 ' ~ settings.mail.poll_interval_sec ~ ' 秒检查') }}</small>
+  </article>
+  <article class="metric-card">
+    <span>近期任务</span>
+    <strong>{{ tasks|length }}</strong>
+    <small>最近记录条数</small>
+  </article>
+</section>
+
+<section class="panel">
+  <div class="panel-head">
+    <h2>快捷操作</h2>
+  </div>
+  <div class="quick-actions">
+    <a class="action-card" href="{{ url_for('approve_page') }}">
+      <strong>手工承认</strong>
+      <span>输入料号并立即执行</span>
+    </a>
+    <a class="action-card" href="{{ url_for('history_page') }}">
+      <strong>任务记录</strong>
+      <span>查看成功与失败结果</span>
+    </a>
+    <a class="action-card" href="{{ url_for('settings_section', section='network') }}">
+      <strong>运行配置</strong>
+      <span>网络 / MIS / 邮箱 / 安全</span>
+    </a>
+  </div>
+</section>
+
+<section class="panel">
+  <div class="panel-head">
+    <h2>最近 5 条任务</h2>
+    <a class="secondary" href="{{ url_for('history_page') }}">查看全部</a>
+  </div>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>料号</th>
+          <th>来源</th>
+          <th>状态</th>
+          <th>结果</th>
+          <th>更新时间</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for task in tasks[:5] %}
+        <tr>
+          <td class="mono">{{ task.material_code }}</td>
+          <td>{{ 'Web 手工' if task.source == 'web' else '企业邮箱' }}</td>
+          <td><span class="task-state {{ task.status }}">{{ {'queued':'排队中','running':'执行中','success':'成功','failed':'失败'}[task.status] }}</span></td>
+          <td>{{ task.message }}</td>
+          <td class="mono subdued">{{ task.updated_at }}</td>
+        </tr>
+        {% else %}
+        <tr><td colspan="5" class="empty">暂无执行记录</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endblock %}
