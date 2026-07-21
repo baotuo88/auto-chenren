@@ -23,13 +23,17 @@ if [[ ! -f "$SETTINGS_PATH" ]]; then
   fi
 fi
 
-# data 目录可写性自检:pwuser 是 uid=1000,若宿主挂载卷属主不同会报错。
+# data 目录可写性自检与自动修复
+mkdir -p /app/data 2>/dev/null || true
 if ! touch /app/data/.write_test 2>/dev/null; then
-  echo "无法写入 /app/data,请将宿主机 data 目录的属主改为 uid=1000:"
-  echo "  sudo chown -R 1000:1000 ./data"
-  exit 1
+  echo "检测到 /app/data 权限问题，尝试自动修复..."
+  chmod -R u+w /app/data 2>/dev/null || true
+  if ! touch /app/data/.write_test 2>/dev/null; then
+    echo "警告: /app/data 仍无法写入，但容器将继续启动"
+    echo "如遇数据库/日志错误，请在宿主机执行: sudo chown -R 1000:1000 ./data"
+  fi
 fi
-rm -f /app/data/.write_test
+rm -f /app/data/.write_test 2>/dev/null || true
 
 if [[ "${1:-}" == "gunicorn" ]]; then
   if [[ -z "${WEB_ADMIN_PASSWORD:-}" || -z "${WEB_CONFIG_KEY:-}" || -z "${WEB_SESSION_SECRET:-}" ]]; then
