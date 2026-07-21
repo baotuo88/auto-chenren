@@ -234,6 +234,80 @@ class MisClient:
                 continue
         return {"url": page.url, "title": page.title(), "links": links}
 
+    def _wait_mask_gone(self, page: Page, timeout_ms: int = 8000) -> None:
+        """等待 MIS 加载遮罩 .window-mask 消失。
+
+        遮罩正常在页面 ready 后隐藏;若一直可见会拦截提交按钮点击。
+        这里尽力等待,等不到也不抛异常——由调用方的 DOM 事件兜底提交。
+        """
+        try:
+            page.wait_for_function(
+                """() => {
+                    const masks = document.querySelectorAll('.window-mask');
+                    for (const m of masks) {
+                        const s = window.getComputedStyle(m);
+                        if (s.display !== 'none' && s.visibility !== 'hidden'
+                            && m.offsetParent !== null) {
+                            return false;
+                        }
+                    }
+                    return true;
+                }""",
+                timeout=timeout_ms,
+            )
+        except Exception:  # noqa: BLE001
+            logger.warning("遮罩 .window-mask 未在 %sms 内消失,改用 DOM 事件提交", timeout_ms)
+
+    def _click_submit(self, page: Page) -> None:
+        """触发提交按钮 #Button1 的点击。
+
+        MIS 页面的 .window-mask 遮罩经常盖在按钮上拦截 pointer 事件,
+        Playwright 的常规 click 会因可点击性检查一直重试到超时(45s)。
+        这里先尝试短超时的常规点击(遮罩已消失时最稳),被拦截就直接派发
+        DOM click 事件——DOM 事件不受遮罩的 pointer-events 影响,能强制触发
+        ASP.NET WebForms 的 __doPostBack 回发。
+        """
+        try:
+            page.click("#Button1", timeout=3000)
+        except Exception:  # noqa: BLE001
+            logger.warning("常规点击 #Button1 被遮罩拦截,改用 DOM click 事件强制提交")
+            page.eval_on_selector("#Button1", "el => el.click()")
+
+    def _wait_state_approved(self, page: Page, timeout_ms: int = 20000) -> bool:
+        """轮询等待 #HFState 变为 '1'(已承认)。
+
+        提交后不依赖点击/导航是否"完成",只看服务器回发后的真实状态。
+        这样即便遮罩拦截了常规点击、或 postback 未改变 URL,只要承认真的
+        生效了就能识别成功。返回 True 表示已承认,False 表示超时未变。
+        """
+        try:
+            page.wait_for_function(
+                "() => { const s = document.getElementById('HFState');"
+                " return s && s.value === '1'; }",
+                timeout=timeout_ms,
+            )
+            return True
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _wait_hfpn_filled(self, page: Page, timeout_ms: int = 15000) -> None:
+        """等待 #HFpn 被 JS 填上料号值(非空)。
+
+        承认页打开后, 料号和状态是由页面 JS 异步填入隐藏域的。若在填值完成前
+        就读取 #HFpn / #HFState, 会读到空值——既可能误判料号不匹配, 也可能把
+        已承认的料号误当成未承认去重复提交。这里先等 #HFpn 有值再往下走,
+        排除"页面没加载完就误读状态"的问题。等不到也不抛异常, 交给后续料号
+        匹配逻辑给出更具体的报错。
+        """
+        try:
+            page.wait_for_function(
+                "() => { const el = document.getElementById('HFpn');"
+                " return el && el.value && el.value.trim() !== ''; }",
+                timeout=timeout_ms,
+            )
+        except Exception:  # noqa: BLE001
+            logger.warning("#HFpn 未在 %sms 内填值, 继续按当前页面状态判定", timeout_ms)
+
     def approve_material(self, material_code: str) -> str:
         page = self.page
         base = self.cfg["base_url"].rstrip("/")
@@ -257,6 +331,12 @@ class MisClient:
         )
         page.wait_for_selector("#HFpn", state="attached")
 
+        # 关键: 页面 JS 用 par 参数异步查询后台后才回填 #HFpn / #HFState。
+        # 若在遮罩仍在(数据没加载完)时就读值, 会读到空的 HFState 而误判为未承认,
+        # 进而白点一次提交。先等遮罩消失, 再等 #HFpn 被填上非空值, 保证读到的是真实状态。
+        self._wait_mask_gone(page)
+        self._wait_hfpn_filled(page)
+
         loaded_code = page.input_value("#HFpn").strip()
         if loaded_code.upper() != material_code.strip().upper():
             raise MisApproveError(
@@ -273,33 +353,32 @@ class MisClient:
         if page.locator("#bkTB").count() > 0:
             page.fill("#bkTB", remark)
 
-        # nobut=1 让业务页自己的提交按钮可见，由 ASP.NET WebForms 正常回发。
-        # 用 expect_navigation 等 postback 完成,不再依赖 networkidle 白等 15s。
-        try:
-            with page.expect_navigation(
-                wait_until="domcontentloaded", timeout=15000
-            ):
-                page.click("#Button1")
-        except Exception:  # noqa: BLE001
-            # 部分场景 postback 不改 URL,兜底等待 HFState 变化。
-            page.click("#Button1")
-            try:
-                page.wait_for_function(
-                    "() => { const s = document.getElementById('HFState');"
-                    " return s && s.value === '1'; }",
-                    timeout=10000,
-                )
-            except Exception:  # noqa: BLE001
-                page.wait_for_timeout(1000)
+        # MIS 页面有加载遮罩 .window-mask,ready 后应隐藏。先尽力等它消失,
+        # 让后续常规点击走顺;等不到也不放弃,_click_submit 会用 DOM 事件穿透遮罩。
+        self._wait_mask_gone(page)
+
+        # 提交并以"服务器回发后的 HFState"为唯一成功判据。
+        # 关键认知: 遮罩拦截常规点击时,承认往往在服务器端其实已经成功;
+        # 因此这里不再依赖点击/导航是否"完成",而是提交后轮询真实状态。
+        self._click_submit(page)
+        approved = self._wait_state_approved(page, timeout_ms=20000)
+
+        if not approved:
+            # 首次未观察到状态变化,可能是遮罩把常规点击整个吃掉了(postback 没发出)。
+            # 再用 DOM 事件强制提交一次并延长等待,作为最后兜底。
+            logger.warning("料号 %s 首次提交后未变已承认,DOM 事件重试一次", material_code)
+            page.eval_on_selector("#Button1", "el => el.click()")
+            approved = self._wait_state_approved(page, timeout_ms=20000)
 
         if page.locator("#HFpn").count() == 0:
             raise MisApproveError("提交后承认页面结构异常")
-        if page.input_value("#HFpn").strip().upper() != material_code.strip().upper():
+        loaded_after = page.input_value("#HFpn").strip().upper()
+        if loaded_after and loaded_after != material_code.strip().upper():
             raise MisApproveError("提交后页面料号不匹配")
 
         final_state = page.input_value("#HFState").strip()
         selected_state = page.input_value("#acceptDDL").strip()
-        if final_state == "1" or selected_state == "1":
+        if approved or final_state == "1" or selected_state == "1":
             return f"承认成功: {material_code}"
         raise MisApproveError(f"提交后状态仍为未承认: {material_code}")
 
