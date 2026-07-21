@@ -23,17 +23,17 @@ if [[ ! -f "$SETTINGS_PATH" ]]; then
   fi
 fi
 
-# data 目录可写性自检与自动修复
+# data 目录权限自动修复
 mkdir -p /app/data 2>/dev/null || true
-if ! touch /app/data/.write_test 2>/dev/null; then
-  echo "检测到 /app/data 权限问题，尝试自动修复..."
-  chmod -R u+w /app/data 2>/dev/null || true
-  if ! touch /app/data/.write_test 2>/dev/null; then
-    echo "警告: /app/data 仍无法写入，但容器将继续启动"
-    echo "如遇数据库/日志错误，请在宿主机执行: sudo chown -R 1000:1000 ./data"
-  fi
+# 尝试修复目录及所有文件的写权限
+chmod -R u+w /app/data 2>/dev/null || true
+# 如果存在数据库文件，确保可写
+if [[ -f /app/data/tasks.db ]]; then
+  chmod u+w /app/data/tasks.db 2>/dev/null || true
 fi
-rm -f /app/data/.write_test 2>/dev/null || true
+if [[ -f /app/data/settings.enc ]]; then
+  chmod u+w /app/data/settings.enc 2>/dev/null || true
+fi
 
 if [[ "${1:-}" == "gunicorn" ]]; then
   if [[ -z "${WEB_ADMIN_PASSWORD:-}" || -z "${WEB_CONFIG_KEY:-}" || -z "${WEB_SESSION_SECRET:-}" ]]; then

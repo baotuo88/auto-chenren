@@ -226,6 +226,9 @@ class TaskService:
 
     def _init_db(self) -> None:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        # 确保数据库文件及其目录有写权限
+        if self.db_path.exists():
+            self.db_path.chmod(0o644)
         with self._connect() as conn:
             conn.execute(
                 "CREATE TABLE IF NOT EXISTS tasks ("

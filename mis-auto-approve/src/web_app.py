@@ -65,6 +65,18 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
     store.initialize(
         app.config.get("ADMIN_PASSWORD", os.getenv("WEB_ADMIN_PASSWORD", ""))
     )
+
+    # 确保 data 目录及文件有正确权限
+    data_dir = Path(app.config.get("TASK_DB_PATH", DATA / "tasks.db")).parent
+    data_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        data_dir.chmod(0o755)
+        for f in data_dir.glob("*"):
+            if f.is_file():
+                f.chmod(0o644)
+    except Exception:
+        pass  # 权限修复失败不影响启动
+
     tasks = TaskService(
         app.config.get("TASK_DB_PATH", DATA / "tasks.db"), store.load, ROOT
     )
