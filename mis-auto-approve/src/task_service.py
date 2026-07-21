@@ -67,6 +67,28 @@ class TaskService:
         task_id = uuid.uuid4().hex
         now = _now()
         with self._connect() as conn:
+            # 同料号去重: 若已有 queued/running 的同料号任务, 直接落成一条 success 记录标注为重复,
+            # 既不占用 Playwright 也保留邮件追溯痕迹, mail_uid 也会被 known_mail_uids 记住避免下次再拉。
+            row = conn.execute(
+                "SELECT id FROM tasks WHERE material_code = ? AND status IN ('queued', 'running') "
+                "ORDER BY created_at DESC LIMIT 1",
+                (material_code,),
+            ).fetchone()
+            if row is not None:
+                conn.execute(
+                    "INSERT INTO tasks (id, material_code, source, mail_uid, status, message, created_at, updated_at) "
+                    "VALUES (?, ?, ?, ?, 'success', ?, ?, ?)",
+                    (
+                        task_id,
+                        material_code,
+                        source,
+                        mail_uid,
+                        f"跳过重复料号(已存在处理中任务 {row['id'][:8]})",
+                        now,
+                        now,
+                    ),
+                )
+                return task_id
             conn.execute(
                 "INSERT INTO tasks (id, material_code, source, mail_uid, status, message, created_at, updated_at) "
                 "VALUES (?, ?, ?, ?, 'queued', '等待执行', ?, ?)",
