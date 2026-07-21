@@ -208,17 +208,28 @@ class TaskService:
         task = self.get(task_id)
         if not task:
             return
-        self._update(task_id, "running", "正在登录 MIS")
+        # 根据是否已有活会话给出真实的状态提示,避免让用户误以为每次都在重新登录
+        reused = self._client is not None
+        self._update(
+            task_id,
+            "running",
+            "复用会话，正在提交承认" if reused else "正在登录 MIS",
+        )
         try:
             raw = self.settings_supplier()
             cfg = build_runtime_cfg(raw, raw.get("deploy_mode"))
             try:
                 client = self._get_or_create_client(cfg)
+                # 若刚才是新建 client,进入这里之前状态还是"正在登录 MIS";
+                # 若是复用但底层判定失活重新登录,补一个更准确的提示。
+                if reused and client is not self._client:
+                    self._update(task_id, "running", "复用会话，正在提交承认")
                 message = client.approve_material(task["material_code"])
             except MisApproveError:
                 # 复用会话在业务页失败,可能是 Cookie 被踢或页面结构漂移,重登一次再试
                 logger.warning("承认失败,尝试重新登录后重试 %s", task_id)
                 self._release_client()
+                self._update(task_id, "running", "会话失效，正在重新登录 MIS")
                 client = self._get_or_create_client(cfg)
                 message = client.approve_material(task["material_code"])
             self._client_last_used = time.monotonic()
