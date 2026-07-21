@@ -6,7 +6,7 @@ import sqlite3
 import threading
 import time
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Callable
 
@@ -20,6 +20,9 @@ logger = logging.getLogger(__name__)
 SESSION_IDLE_TIMEOUT_SEC = 15 * 60
 # 单会话最长复用时间(登录后计时),到期强制重新登录,防止 Cookie 悄悄失效
 SESSION_MAX_AGE_SEC = 30 * 60
+# 历史成功料号去重窗口(小时): 该窗口内同料号已 success 则直接跳过,不再开浏览器。
+# 可通过 mail.duplicate_skip_hours 覆盖; 设为 0 关闭历史去重。
+DEFAULT_DUPLICATE_SKIP_HOURS = 24
 
 
 class TaskService:
@@ -66,9 +69,10 @@ class TaskService:
     def submit(self, material_code: str, source: str, mail_uid: int | None = None) -> str:
         task_id = uuid.uuid4().hex
         now = _now()
+        skip_hours = self._duplicate_skip_hours()
         with self._connect() as conn:
-            # 同料号去重: 若已有 queued/running 的同料号任务, 直接落成一条 success 记录标注为重复,
-            # 既不占用 Playwright 也保留邮件追溯痕迹, mail_uid 也会被 known_mail_uids 记住避免下次再拉。
+            # 1) 同料号去重: 若已有 queued/running 的同料号任务, 直接落成一条 success 记录标注为重复,
+            #    既不占用 Playwright 也保留邮件追溯痕迹, mail_uid 也会被 known_mail_uids 记住避免下次再拉。
             row = conn.execute(
                 "SELECT id FROM tasks WHERE material_code = ? AND status IN ('queued', 'running') "
                 "ORDER BY created_at DESC LIMIT 1",
@@ -89,6 +93,36 @@ class TaskService:
                     ),
                 )
                 return task_id
+
+            # 2) 历史成功去重: 过去 skip_hours 小时内已 success 则跳过,不再打开浏览器。
+            #    这里的 success 包含真实承认成功和 MIS 返回的"无需重复提交",
+            #    也包含上面那条重复合并写入的 success,均可作为跳过依据。
+            if skip_hours > 0:
+                cutoff = (
+                    datetime.now().astimezone() - timedelta(hours=skip_hours)
+                ).isoformat(timespec="seconds")
+                hist = conn.execute(
+                    "SELECT id, created_at FROM tasks "
+                    "WHERE material_code = ? AND status = 'success' AND created_at >= ? "
+                    "ORDER BY created_at DESC LIMIT 1",
+                    (material_code, cutoff),
+                ).fetchone()
+                if hist is not None:
+                    conn.execute(
+                        "INSERT INTO tasks (id, material_code, source, mail_uid, status, message, created_at, updated_at) "
+                        "VALUES (?, ?, ?, ?, 'success', ?, ?, ?)",
+                        (
+                            task_id,
+                            material_code,
+                            source,
+                            mail_uid,
+                            f"跳过重复料号({skip_hours}h 内已承认过, 参考 {hist['id'][:8]})",
+                            now,
+                            now,
+                        ),
+                    )
+                    return task_id
+
             conn.execute(
                 "INSERT INTO tasks (id, material_code, source, mail_uid, status, message, created_at, updated_at) "
                 "VALUES (?, ?, ?, ?, 'queued', '等待执行', ?, ?)",
@@ -96,6 +130,17 @@ class TaskService:
             )
         self._queue.put(task_id)
         return task_id
+
+    def _duplicate_skip_hours(self) -> int:
+        """读取"历史成功料号去重窗口"配置(小时)。异常/未配置时返回默认值。"""
+        try:
+            raw = self.settings_supplier() or {}
+            val = (raw.get("mail") or {}).get("duplicate_skip_hours")
+            if val is None:
+                return DEFAULT_DUPLICATE_SKIP_HOURS
+            return max(0, int(val))
+        except Exception:  # noqa: BLE001
+            return DEFAULT_DUPLICATE_SKIP_HOURS
 
     def recent(self, limit: int = 50) -> list[dict[str, Any]]:
         with self._connect() as conn:

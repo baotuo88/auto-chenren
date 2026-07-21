@@ -51,6 +51,9 @@ mail:
   material_code_regex: "物料代码[：:]\\s*([A-Z0-9\\-]+)"
   processed_file: "data/processed_uids.txt"
   poll_interval_sec: 60
+  # 历史成功料号去重窗口(小时): 该窗口内同料号已 success 则直接跳过, 不再打开浏览器。
+  # 设为 0 关闭历史去重(仅保留同批次内的重复合并)。
+  duplicate_skip_hours: 24
 
 # 承认页选择器（登录后打开承认页用 F12 补全；也可发截图给我填）
 selectors:
