@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 from copy import deepcopy
+from datetime import datetime
 from pathlib import Path
 from threading import RLock
 from typing import Any
@@ -149,6 +150,18 @@ def merge_web_settings(
         mail["poll_interval_sec"] = _bounded_int(
             form.get("poll_interval_sec"), 15, 3600, "轮询间隔"
         )
+        # 邮件起始时间: 空字符串表示不限制, 只收比它更新的邮件
+        # 前端用 <input type="datetime-local">, 值形如 "2026-07-21T08:00"(本地时区语义)
+        since_raw = (form.get("mail_since") or "").strip()
+        if since_raw:
+            # 简单校验: 只接受 datetime-local 格式或 ISO 格式
+            try:
+                datetime.fromisoformat(since_raw)
+            except ValueError as exc:
+                raise SettingsError("邮件起始时间格式不正确") from exc
+            mail["since"] = since_raw
+        else:
+            mail["since"] = ""
         if form.get("mail_password"):
             mail["password"] = form["mail_password"]
         if mail["enabled"] and not all(

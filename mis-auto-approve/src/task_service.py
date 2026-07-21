@@ -149,6 +149,65 @@ class TaskService:
             ).fetchall()
         return [dict(row) for row in rows]
 
+    def search(
+        self,
+        status: str | None = None,
+        source: str | None = None,
+        keyword: str | None = None,
+        limit: int = 200,
+    ) -> list[dict[str, Any]]:
+        """按条件筛选任务记录, 供任务记录页的日志检索用。
+
+        status: queued/running/success/failed, None 或 'all' 表示不限。
+        source: web/mail, None 或 'all' 表示不限。
+        keyword: 料号模糊匹配(不区分大小写)。
+        """
+        clauses: list[str] = []
+        params: list[Any] = []
+        if status and status != "all":
+            clauses.append("status = ?")
+            params.append(status)
+        if source and source != "all":
+            clauses.append("source = ?")
+            params.append(source)
+        if keyword:
+            clauses.append("UPPER(material_code) LIKE ?")
+            params.append(f"%{keyword.strip().upper()}%")
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        params.append(max(1, min(int(limit), 1000)))
+        with self._connect() as conn:
+            rows = conn.execute(
+                f"SELECT * FROM tasks {where} ORDER BY created_at DESC LIMIT ?",
+                params,
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def stats(self) -> dict[str, int]:
+        """按状态统计任务数量, 供任务记录页顶部汇总卡片。
+
+        额外返回 today_success: 今天(本地日期)承认成功的料号数量。
+        """
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT status, COUNT(*) AS cnt FROM tasks GROUP BY status"
+            ).fetchall()
+            by_status = {row["status"]: int(row["cnt"]) for row in rows}
+            today = datetime.now().astimezone().date().isoformat()
+            today_row = conn.execute(
+                "SELECT COUNT(*) AS cnt FROM tasks "
+                "WHERE status = 'success' AND substr(created_at, 1, 10) = ?",
+                (today,),
+            ).fetchone()
+        total = sum(by_status.values())
+        return {
+            "total": total,
+            "queued": by_status.get("queued", 0),
+            "running": by_status.get("running", 0),
+            "success": by_status.get("success", 0),
+            "failed": by_status.get("failed", 0),
+            "today_success": int(today_row["cnt"]) if today_row else 0,
+        }
+
     def get(self, task_id: str) -> dict[str, Any] | None:
         with self._connect() as conn:
             row = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()

@@ -61,14 +61,37 @@ function setActiveTask(code, status, message) {
 
 document.querySelector('#refresh-tasks')?.addEventListener('click', refreshTasks);
 
+function currentFilterQuery() {
+  const form = document.querySelector('#filter-form');
+  if (!form) return '';
+  const params = new URLSearchParams();
+  const status = form.querySelector('[name="status"]')?.value;
+  const source = form.querySelector('[name="source"]')?.value;
+  const q = form.querySelector('[name="q"]')?.value?.trim();
+  if (status && status !== 'all') params.set('status', status);
+  if (source && source !== 'all') params.set('source', source);
+  if (q) params.set('q', q);
+  const query = params.toString();
+  return query ? `?${query}` : '';
+}
+
+function applyStats(stats) {
+  if (!stats) return;
+  document.querySelectorAll('[data-stat]').forEach((el) => {
+    const key = el.getAttribute('data-stat');
+    if (key in stats) el.textContent = stats[key];
+  });
+}
+
 async function refreshTasks() {
   const tbody = document.querySelector('#task-table');
   if (!tbody) return;
-  const response = await fetch('/api/tasks');
+  const response = await fetch(`/api/tasks${currentFilterQuery()}`);
   const data = await response.json();
   if (!response.ok) return;
+  applyStats(data.stats);
   if (!data.tasks.length) {
-    tbody.innerHTML = '<tr><td colspan="5" class="empty">暂无执行记录</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="5" class="empty">没有符合条件的记录</td></tr>';
     return;
   }
   tbody.replaceChildren(...data.tasks.map((task) => {
@@ -104,6 +127,30 @@ document.querySelectorAll('[data-poll-sec]').forEach((button) => {
     document.querySelectorAll('[data-poll-sec]').forEach((item) => {
       item.classList.toggle('active', item === button);
     });
+  });
+});
+
+// 起始时间快捷按钮: 填入本地时区的 datetime-local 值 (YYYY-MM-DDTHH:mm)
+function localDatetimeValue(date) {
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}` +
+    `T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+document.querySelectorAll('[data-since-preset]').forEach((button) => {
+  button.addEventListener('click', () => {
+    const input = document.querySelector('#mail_since');
+    if (!input) return;
+    const preset = button.getAttribute('data-since-preset');
+    if (preset === 'clear') {
+      input.value = '';
+    } else if (preset === 'today') {
+      const d = new Date();
+      d.setHours(0, 0, 0, 0);
+      input.value = localDatetimeValue(d);
+    } else {
+      input.value = localDatetimeValue(new Date());
+    }
   });
 });
 

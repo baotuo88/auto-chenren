@@ -1,13 +1,18 @@
 from __future__ import annotations
 
 import email
+import logging
 import re
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from email.header import decode_header
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Iterable
 
 from imapclient import IMAPClient
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -54,12 +59,42 @@ def mark_processed(path: Path, uid: int) -> None:
         f.write(f"{uid}\n")
 
 
+def _parse_since(value: str | None) -> datetime | None:
+    """把 mail.since 字符串解析成带时区的 datetime, 无效则返回 None。
+
+    支持格式:
+    - "2026-07-21T08:00" (HTML datetime-local, 视为本地时区)
+    - "2026-07-21 08:00" / "2026-07-21 08:00:00"
+    - "2026-07-21T08:00:00+08:00" (完整 ISO 8601)
+    """
+    if not value or not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not text:
+        return None
+    # 兼容 HTML datetime-local (无秒无时区), 用本地时区解释
+    candidates = [text, text.replace("T", " ")]
+    for candidate in candidates:
+        try:
+            dt = datetime.fromisoformat(candidate)
+            if dt.tzinfo is None:
+                dt = dt.astimezone()
+            return dt
+        except ValueError:
+            continue
+    return None
+
+
 def fetch_pending_mails(cfg: dict, skip_uids: set[int] | None = None) -> list[ApproveMail]:
     """从 IMAP 拉取待处理邮件。
 
     使用 BODY.PEEK 避免自动置 \\Seen；调用方需要在承认成功后再显式标记。
     skip_uids 传入调用方已知不需要重复处理的 uid（包括已处理与队列中的），
     可减少 fetch 次数并避免 mail_worker 重复投递失败邮件。
+
+    mail.since 若配置了起始时间, 会做两层过滤:
+    1) IMAP SINCE (只精确到日): 收窄 fetch 数量, 减少 IO
+    2) 应用层按邮件 Date 头精确到分钟: 排除 since 当天但更早时段的邮件
     """
     mail_cfg = cfg["mail"]
     processed_path = Path(mail_cfg["processed_file"])
@@ -70,14 +105,23 @@ def fetch_pending_mails(cfg: dict, skip_uids: set[int] | None = None) -> list[Ap
         processed = processed | {str(uid) for uid in skip_uids}
     keywords: Iterable[str] = mail_cfg.get("subject_keywords") or ["需要承认"]
     regex = mail_cfg.get("material_code_regex") or r"物料代码[：:]\s*([A-Z0-9\-]+)"
+    since_dt = _parse_since(mail_cfg.get("since"))
 
     results: list[ApproveMail] = []
     with IMAPClient(mail_cfg["imap_host"], port=int(mail_cfg.get("imap_port", 993)), ssl=True) as client:
         client.login(mail_cfg["username"], mail_cfg["password"])
         client.select_folder(mail_cfg.get("folder") or "INBOX")
-        uids = client.search(["UNSEEN"])
+
+        # IMAP SINCE 只精确到日, 用 since 当天 00:00 UTC 收窄搜索窗口。
+        # 应用层再按 Date 头做分钟级过滤。
+        base_criteria: list = []
+        if since_dt is not None:
+            base_criteria = ["SINCE", since_dt.date()]
+
+        uids = client.search(base_criteria + ["UNSEEN"]) if base_criteria else client.search(["UNSEEN"])
         if not uids:
-            uids = client.search(["ALL"])[-50:]
+            fallback = client.search(base_criteria + ["ALL"]) if base_criteria else client.search(["ALL"])
+            uids = fallback[-50:]
 
         for uid in uids:
             if str(uid) in processed:
@@ -88,6 +132,20 @@ def fetch_pending_mails(cfg: dict, skip_uids: set[int] | None = None) -> list[Ap
             if not raw:
                 continue
             msg = email.message_from_bytes(raw)
+            # since 精确过滤: 若邮件 Date 早于 since_dt, 直接跳过
+            if since_dt is not None:
+                date_hdr = msg.get("Date")
+                if date_hdr:
+                    try:
+                        mail_dt = parsedate_to_datetime(date_hdr)
+                        if mail_dt is not None:
+                            if mail_dt.tzinfo is None:
+                                mail_dt = mail_dt.replace(tzinfo=timezone.utc)
+                            if mail_dt < since_dt:
+                                continue
+                    except (TypeError, ValueError):
+                        # Date 头解析失败时保守放行, 交给关键字/正则过滤
+                        pass
             subject = _decode_mime(msg.get("Subject"))
             body = _get_body(msg)
             blob = f"{subject}\n{body}"

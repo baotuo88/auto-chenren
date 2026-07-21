@@ -103,6 +103,30 @@
         </div>
       </div>
       <div class="form-block">
+        <h2>起始时间</h2>
+        <p class="field-hint">只处理该时间之后收到的邮件。留空表示不限制。切换后建议一并调整"历史去重窗口"避免旧料号被再次拉起。</p>
+        <div class="form-grid">
+          <label>
+            起始时间（本地时区）
+            <input
+              id="mail_since"
+              name="mail_since"
+              type="datetime-local"
+              step="60"
+              value="{{ settings.mail.since or '' }}"
+            >
+          </label>
+          <div class="check-field">
+            <span>快捷设置</span>
+            <div class="preset-row" role="group" aria-label="快捷起始时间">
+              <button type="button" class="preset-btn" data-since-preset="now">此刻</button>
+              <button type="button" class="preset-btn" data-since-preset="today">今日 00:00</button>
+              <button type="button" class="preset-btn" data-since-preset="clear">不限制</button>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="form-block">
         <h2>轮询间隔</h2>
         <p class="field-hint">保存后下一轮检查立即按新间隔执行。允许 15–3600 秒（约 15 秒到 1 小时）。</p>
         <div class="form-grid">

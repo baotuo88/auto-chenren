@@ -158,10 +158,17 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
     @app.get("/history")
     @_login_required
     def history_page():
+        status = request.args.get("status", "all")
+        source = request.args.get("source", "all")
+        keyword = request.args.get("q", "").strip()
         return render_template(
             "history.html",
             active_nav="history",
-            tasks=tasks.recent(),
+            tasks=tasks.search(status=status, source=source, keyword=keyword),
+            stats=tasks.stats(),
+            filter_status=status,
+            filter_source=source,
+            filter_keyword=keyword,
         )
 
     SETTINGS_SECTIONS = {
@@ -256,7 +263,16 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
     @app.get("/api/tasks")
     @_login_required
     def task_list():
-        return jsonify({"ok": True, "tasks": tasks.recent()})
+        status = request.args.get("status", "all")
+        source = request.args.get("source", "all")
+        keyword = request.args.get("q", "").strip()
+        return jsonify(
+            {
+                "ok": True,
+                "tasks": tasks.search(status=status, source=source, keyword=keyword),
+                "stats": tasks.stats(),
+            }
+        )
 
     @app.get("/healthz")
     def healthz():

@@ -2,14 +2,64 @@
 {% block title %}任务记录 · MIS 控制台{% endblock %}
 {% block section_index %}03 / HISTORY{% endblock %}
 {% block page_title %}任务记录{% endblock %}
-{% block page_desc %}查看 Web 手工与企业邮箱触发的承认任务。{% endblock %}
+{% block page_desc %}查看 Web 手工与企业邮箱触发的承认任务，支持按状态、来源、料号检索。{% endblock %}
 
 {% block header_actions %}
 <button id="refresh-tasks" class="secondary" type="button">刷新记录</button>
 {% endblock %}
 
 {% block content %}
+<section class="metric-grid" id="stats-cards">
+  <article class="metric-card">
+    <span>累计任务</span>
+    <strong data-stat="total">{{ stats.total }}</strong>
+    <small>全部记录条数</small>
+  </article>
+  <article class="metric-card">
+    <span>今日承认</span>
+    <strong class="ok" data-stat="today_success">{{ stats.today_success }}</strong>
+    <small>今天成功的料号数</small>
+  </article>
+  <article class="metric-card">
+    <span>成功</span>
+    <strong class="ok" data-stat="success">{{ stats.success }}</strong>
+    <small>累计承认成功</small>
+  </article>
+  <article class="metric-card">
+    <span>失败</span>
+    <strong class="{{ 'bad' if stats.failed else '' }}" data-stat="failed">{{ stats.failed }}</strong>
+    <small>需人工复核</small>
+  </article>
+</section>
+
 <section class="panel">
+  <form class="filter-bar" method="get" action="{{ url_for('history_page') }}" id="filter-form">
+    <label class="filter-field">
+      <span>状态</span>
+      <select name="status">
+        {% for value, label in [('all','全部'),('success','成功'),('failed','失败'),('running','执行中'),('queued','排队中')] %}
+        <option value="{{ value }}" {{ 'selected' if filter_status == value }}>{{ label }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label class="filter-field">
+      <span>来源</span>
+      <select name="source">
+        {% for value, label in [('all','全部'),('web','Web 手工'),('mail','企业邮箱')] %}
+        <option value="{{ value }}" {{ 'selected' if filter_source == value }}>{{ label }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label class="filter-field grow">
+      <span>料号关键字</span>
+      <input name="q" value="{{ filter_keyword }}" placeholder="如 WH-B521 或 CN032" autocomplete="off">
+    </label>
+    <div class="filter-actions">
+      <button class="primary" type="submit">筛选</button>
+      <a class="secondary" href="{{ url_for('history_page') }}">重置</a>
+    </div>
+  </form>
+
   <div class="table-wrap">
     <table>
       <thead>
@@ -31,7 +81,7 @@
           <td class="mono subdued">{{ task.updated_at }}</td>
         </tr>
         {% else %}
-        <tr><td colspan="5" class="empty">暂无执行记录</td></tr>
+        <tr><td colspan="5" class="empty">没有符合条件的记录</td></tr>
         {% endfor %}
       </tbody>
     </table>
