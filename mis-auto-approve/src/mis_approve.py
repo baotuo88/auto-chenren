@@ -349,26 +349,30 @@ class MisClient:
             return f"已承认（无需重复提交）: {material_code}"
 
         page.select_option("#acceptDDL", value="1")
-        remark = self.selectors.get("approve_remark") or "邮件料号自动承认"
-        if page.locator("#bkTB").count() > 0:
-            page.fill("#bkTB", remark)
+        # 备注留空: 业务上不需要写说明文字。
 
         # MIS 页面有加载遮罩 .window-mask,ready 后应隐藏。先尽力等它消失,
         # 让后续常规点击走顺;等不到也不放弃,_click_submit 会用 DOM 事件穿透遮罩。
         self._wait_mask_gone(page)
 
-        # 提交并以"服务器回发后的 HFState"为唯一成功判据。
-        # 关键认知: 遮罩拦截常规点击时,承认往往在服务器端其实已经成功;
-        # 因此这里不再依赖点击/导航是否"完成",而是提交后轮询真实状态。
-        self._click_submit(page)
-        approved = self._wait_state_approved(page, timeout_ms=20000)
+        # 关键: 提交只点一次!
+        # 承认提交是 ASP.NET 整页 postback,点击后页面会重新加载。如果这里做
+        # "没检测到状态变化就再点一次"的兜底, 极易造成重复承认(历史里会出现
+        # 同一料号相隔十几秒的两条 未承认=>已承认 记录)。因此改为: 只点一次,
+        # 然后等整页回发完成(用 expect_navigation), 之后重新读状态判定结果。
+        # 宁可这一次报失败让上层重试, 也绝不在同一次里点第二下。
+        try:
+            with page.expect_navigation(
+                wait_until="domcontentloaded", timeout=20000
+            ):
+                self._click_submit(page)
+        except Exception:  # noqa: BLE001
+            # postback 未改变 URL(或已在导航中), 兜底等待状态回填, 不再重复点击。
+            self._wait_state_approved(page, timeout_ms=15000)
 
-        if not approved:
-            # 首次未观察到状态变化,可能是遮罩把常规点击整个吃掉了(postback 没发出)。
-            # 再用 DOM 事件强制提交一次并延长等待,作为最后兜底。
-            logger.warning("料号 %s 首次提交后未变已承认,DOM 事件重试一次", material_code)
-            page.eval_on_selector("#Button1", "el => el.click()")
-            approved = self._wait_state_approved(page, timeout_ms=20000)
+        # 回发后页面重载, 需要重新等 #HFpn 填值再读, 避免读到重载中途的空值。
+        self._wait_mask_gone(page)
+        self._wait_hfpn_filled(page)
 
         if page.locator("#HFpn").count() == 0:
             raise MisApproveError("提交后承认页面结构异常")
@@ -377,8 +381,7 @@ class MisClient:
             raise MisApproveError("提交后页面料号不匹配")
 
         final_state = page.input_value("#HFState").strip()
-        selected_state = page.input_value("#acceptDDL").strip()
-        if approved or final_state == "1" or selected_state == "1":
+        if final_state == "1":
             return f"承认成功: {material_code}"
         raise MisApproveError(f"提交后状态仍为未承认: {material_code}")
 
