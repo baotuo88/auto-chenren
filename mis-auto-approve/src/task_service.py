@@ -23,6 +23,9 @@ SESSION_MAX_AGE_SEC = 30 * 60
 # 历史成功料号去重窗口(小时): 该窗口内同料号已 success 则直接跳过,不再开浏览器。
 # 可通过 mail.duplicate_skip_hours 覆盖; 设为 0 关闭历史去重。
 DEFAULT_DUPLICATE_SKIP_HOURS = 24
+# 历史任务保留天数: 启动时清理超过该天数的旧任务记录, 防止 tasks 表无限增长。
+# 可通过环境变量 TASK_RETENTION_DAYS 覆盖; 设为 0 关闭清理(永久保留)。
+DEFAULT_TASK_RETENTION_DAYS = 90
 
 
 class TaskService:
@@ -49,6 +52,8 @@ class TaskService:
         self._stop.clear()
         # 启动前把上次进程被强杀留下的 running 任务标为 failed,否则 UI 会一直转圈
         self._recover_orphaned_running()
+        # 启动时清理过期历史任务, 防止 tasks 表无限增长
+        self._cleanup_old_tasks()
         self._worker = threading.Thread(target=self._run, name="approval-worker", daemon=True)
         self._worker.start()
 
@@ -65,6 +70,43 @@ class TaskService:
                 "WHERE status IN ('queued', 'running')",
                 ("进程重启,任务被中断", _now()),
             )
+
+    def _retention_days(self) -> int:
+        """读取历史任务保留天数配置。异常/未配置时返回默认值; <=0 表示不清理。"""
+        try:
+            raw = self.settings_supplier() or {}
+            val = (raw.get("mail") or {}).get("task_retention_days")
+            if val is None:
+                return DEFAULT_TASK_RETENTION_DAYS
+            return int(val)
+        except Exception:  # noqa: BLE001
+            return DEFAULT_TASK_RETENTION_DAYS
+
+    def _cleanup_old_tasks(self) -> int:
+        """删除超过保留期的历史任务, 防止 tasks 表无限增长。
+
+        保留期由 mail.task_retention_days 配置(默认 90 天); <=0 时跳过清理。
+        只按 created_at 判断, 不区分状态——过期记录不再有查询/去重价值。
+        返回删除的行数(便于日志观察)。
+        """
+        days = self._retention_days()
+        if days <= 0:
+            return 0
+        cutoff = (
+            datetime.now().astimezone() - timedelta(days=days)
+        ).isoformat(timespec="seconds")
+        try:
+            with self._connect() as conn:
+                cur = conn.execute(
+                    "DELETE FROM tasks WHERE created_at < ?", (cutoff,)
+                )
+                deleted = cur.rowcount or 0
+            if deleted > 0:
+                logger.info("清理 %s 天前的历史任务 %s 条", days, deleted)
+            return deleted
+        except Exception:  # noqa: BLE001
+            logger.exception("清理历史任务失败")
+            return 0
 
     def submit(self, material_code: str, source: str, mail_uid: int | None = None) -> str:
         task_id = uuid.uuid4().hex
@@ -212,13 +254,6 @@ class TaskService:
         with self._connect() as conn:
             row = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
         return dict(row) if row else None
-
-    def queued_mail_uids(self) -> set[int]:
-        with self._connect() as conn:
-            rows = conn.execute(
-                "SELECT mail_uid FROM tasks WHERE mail_uid IS NOT NULL AND status IN ('queued', 'running', 'success')"
-            ).fetchall()
-        return {int(row[0]) for row in rows}
 
     def known_mail_uids(self, max_failed_retries: int = 3) -> set[int]:
         """已知不需要再投递的 UID 集合。
@@ -369,6 +404,18 @@ class TaskService:
                 "id TEXT PRIMARY KEY, material_code TEXT NOT NULL, source TEXT NOT NULL, "
                 "mail_uid INTEGER, status TEXT NOT NULL, message TEXT NOT NULL, "
                 "created_at TEXT NOT NULL, updated_at TEXT NOT NULL)"
+            )
+            # 去重查询(material_code + status)、UID 查询(mail_uid)、日志检索与统计
+            # (created_at 排序)是热点; 数据量涨到几千条后无索引会全表扫描变慢。
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_tasks_material_status "
+                "ON tasks(material_code, status)"
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_tasks_mail_uid ON tasks(mail_uid)"
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_tasks_created_at ON tasks(created_at)"
             )
 
 

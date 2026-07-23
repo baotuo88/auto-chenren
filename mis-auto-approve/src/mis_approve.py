@@ -295,7 +295,7 @@ class MisClient:
         到底有没有原生弹窗触发。
         """
         try:
-            logger.info("自动接受原生弹窗 type=%s text=%r", dialog.type, dialog.message)
+            logger.debug("自动接受原生弹窗 type=%s text=%r", dialog.type, dialog.message)
             dialog.accept()
         except Exception:  # noqa: BLE001
             try:
@@ -326,7 +326,7 @@ class MisClient:
                 loc = page.locator(sel)
                 if loc.count() > 0 and loc.first.is_visible():
                     loc.first.click(timeout=2000)
-                    logger.info("已点击操作成功弹窗的确定按钮 selector=%s", sel)
+                    logger.debug("已点击操作成功弹窗的确定按钮 selector=%s", sel)
                     return True
             except Exception:  # noqa: BLE001
                 continue
@@ -399,7 +399,7 @@ class MisClient:
         page.wait_for_timeout(settle_ms)
         second = self._read_state(page)
         if first != second:
-            logger.info(
+            logger.debug(
                 "#HFState 读数在 %sms 内发生变化: %r -> %r, 采用后值",
                 settle_ms,
                 first,
@@ -455,7 +455,7 @@ class MisClient:
             accept_ddl = page.input_value("#acceptDDL")
         except Exception:  # noqa: BLE001
             accept_ddl = "?"
-        logger.info(
+        logger.debug(
             "承认页状态诊断 料号=%s HFpn=%s HFState(stable=%r) acceptDDL=%r",
             material_code,
             loaded_code,
@@ -492,7 +492,7 @@ class MisClient:
         try:
             page.wait_for_timeout(800)
             clicked = self._confirm_success_popup(page)
-            logger.info("提交后确定弹窗点击结果=%s 料号=%s", clicked, material_code)
+            logger.debug("提交后确定弹窗点击结果=%s 料号=%s", clicked, material_code)
         except Exception as exc:  # noqa: BLE001
             logger.warning("处理操作成功弹窗时异常(忽略): %s", exc)
 
@@ -507,7 +507,7 @@ class MisClient:
             except Exception as exc:  # noqa: BLE001
                 logger.warning("提交后重载承认页失败(第%s次): %s", attempt, exc)
                 reloaded_code, state_after = "", ""
-            logger.info(
+            logger.debug(
                 "提交后确认 料号=%s 第%s次重载 HFpn=%s HFState=%r",
                 material_code,
                 attempt,

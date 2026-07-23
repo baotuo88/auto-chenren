@@ -35,17 +35,6 @@ def test_submit_creates_queued_task(tmp_path):
     assert task["material_code"] == "WH-A020-CN234"
 
 
-def test_queued_mail_uids_ignores_failed(tmp_path):
-    svc = _make_service(tmp_path)
-    tid_ok = svc.submit("WH-A020-CN234", "mail", mail_uid=1001)
-    tid_fail = svc.submit("WH-A020-CN235", "mail", mail_uid=1002)
-    svc._update(tid_fail, "failed", "boom")
-
-    active = svc.queued_mail_uids()
-    assert 1001 in active
-    assert 1002 not in active
-
-
 def test_known_mail_uids_skips_failed_over_threshold(tmp_path):
     svc = _make_service(tmp_path)
     # 同一 mail_uid 失败三次
