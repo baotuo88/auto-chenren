@@ -273,22 +273,31 @@ class MisClient:
             logger.warning("常规点击 #Button1 被遮罩拦截,改用 DOM click 事件强制提交")
             page.eval_on_selector("#Button1", "el => el.click()")
 
-    def _wait_state_approved(self, page: Page, timeout_ms: int = 20000) -> bool:
+    def _wait_state_approved(self, page: Page, timeout_ms: int = 30000) -> bool:
         """轮询等待 #HFState 变为 '1'(已承认)。
 
         提交后不依赖点击/导航是否"完成",只看服务器回发后的真实状态。
         这样即便遮罩拦截了常规点击、或 postback 未改变 URL,只要承认真的
         生效了就能识别成功。返回 True 表示已承认,False 表示超时未变。
+
+        注意: 承认提交是 ASP.NET 整页 postback,提交后页面会重载,执行上下文
+        会被销毁重建。若用单次 page.wait_for_function 长等,重载会让它抛
+        "Execution context was destroyed" 而提前返回 False——明明承认成功了却
+        被判失败。因此改成"手写轮询": 每次短查一下 #HFState,查询失败(页面正在
+        重载)就当作"还没到"继续等,直到读到 '1' 或整体超时。这样能稳稳穿过
+        postback 重载,不被中途的上下文销毁打断。
         """
-        try:
-            page.wait_for_function(
-                "() => { const s = document.getElementById('HFState');"
-                " return s && s.value === '1'; }",
-                timeout=timeout_ms,
-            )
-            return True
-        except Exception:  # noqa: BLE001
-            return False
+        deadline = time.monotonic() + timeout_ms / 1000.0
+        while time.monotonic() < deadline:
+            try:
+                val = (page.input_value("#HFState", timeout=1000) or "").strip()
+                if val == "1":
+                    return True
+            except Exception:  # noqa: BLE001
+                # 页面重载中 / 元素暂时不可用, 稍等再查, 不视为失败。
+                pass
+            page.wait_for_timeout(500)
+        return False
 
     def _wait_hfpn_filled(self, page: Page, timeout_ms: int = 15000) -> None:
         """等待 #HFpn 被 JS 填上料号值(非空)。
@@ -404,33 +413,32 @@ class MisClient:
         # 让后续常规点击走顺;等不到也不放弃,_click_submit 会用 DOM 事件穿透遮罩。
         self._wait_mask_gone(page)
 
-        # 关键: 提交只点一次!
-        # 承认提交是 ASP.NET 整页 postback,点击后页面会重新加载。如果这里做
-        # "没检测到状态变化就再点一次"的兜底, 极易造成重复承认(历史里会出现
-        # 同一料号相隔十几秒的两条 未承认=>已承认 记录)。因此改为: 只点一次,
-        # 然后等整页回发完成(用 expect_navigation), 之后重新读状态判定结果。
-        # 宁可这一次报失败让上层重试, 也绝不在同一次里点第二下。
-        try:
-            with page.expect_navigation(
-                wait_until="domcontentloaded", timeout=20000
-            ):
-                self._click_submit(page)
-        except Exception:  # noqa: BLE001
-            # postback 未改变 URL(或已在导航中), 兜底等待状态回填, 不再重复点击。
-            self._wait_state_approved(page, timeout_ms=15000)
+        # 关键: 提交只点一次, 之后只轮询服务器真实状态!
+        # 承认提交是 ASP.NET 整页 postback。之前的写法依赖 expect_navigation +
+        # 提交后一次性读 #HFState 判定成败——MIS 服务器慢时, postback 已在服务端
+        # 生效(承认成功), 但客户端等不到干净的导航/回填, 就抛错判失败, 触发上层
+        # 重登重试; 重试再打开承认页读到 HFState=1, 显示"已承认（无需重复提交）"。
+        # 结果是: 明明第一次就成功了, 却白白多一次重登+重试, 日志里像"假失败"。
+        #
+        # 改法: 提交只点一次, 然后用 _wait_state_approved 轮询 #HFState 直到变 '1'。
+        # 这只看服务器回发后的真实状态, 不依赖导航是否"干净完成", 只要承认真的
+        # 生效就能在超时窗口内识别成功。仍然只点一次, 不会重复承认。
+        self._click_submit(page)
 
-        # 回发后页面重载, 需要重新等 #HFpn 填值再读, 避免读到重载中途的空值。
+        # 轮询等待服务器把状态改成已承认(30s 窗口, 兼容 MIS 慢)。
+        # 期间页面可能整页重载, wait_for_function 在导航后会自动重新求值, 无碍。
+        approved = self._wait_state_approved(page, timeout_ms=30000)
+
+        # 页面稳定后再做一次料号一致性校验, 避免极端情况下页面漂到别的料号。
         self._wait_mask_gone(page)
         self._wait_hfpn_filled(page)
+        if page.locator("#HFpn").count() > 0:
+            loaded_after = page.input_value("#HFpn").strip().upper()
+            if loaded_after and loaded_after != material_code.strip().upper():
+                raise MisApproveError("提交后页面料号不匹配")
 
-        if page.locator("#HFpn").count() == 0:
-            raise MisApproveError("提交后承认页面结构异常")
-        loaded_after = page.input_value("#HFpn").strip().upper()
-        if loaded_after and loaded_after != material_code.strip().upper():
-            raise MisApproveError("提交后页面料号不匹配")
-
-        final_state = page.input_value("#HFState").strip()
-        if final_state == "1":
+        # 以轮询结果为准; 若轮询超时, 再兜底读一次当前稳定状态(可能刚好回填完)。
+        if approved or self._stable_state(page) == "1":
             return f"承认成功: {material_code}"
         raise MisApproveError(f"提交后状态仍为未承认: {material_code}")
 
