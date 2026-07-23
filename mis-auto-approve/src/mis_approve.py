@@ -61,6 +61,10 @@ class MisClient:
         self._context = self._browser.new_context(ignore_https_errors=True)
         self._page = self._context.new_page()
         self._page.set_default_timeout(int(self.cfg.get("timeout_ms", 30000)))
+        # 原生弹窗兜底: 万一某些操作触发浏览器原生 alert/confirm(会阻塞后续
+        # page.goto / 点击), 这里统一自动 accept, 避免脚本卡死。MIS 的"操作成功"
+        # 提示是页面内自定义 div 弹窗, 不走这里; 此 handler 只兜底原生 alert。
+        self._page.on("dialog", lambda d: self._auto_accept_dialog(d))
 
     def close(self) -> None:
         """释放浏览器资源;可安全重复调用。"""
@@ -283,6 +287,51 @@ class MisClient:
                 except Exception:  # noqa: BLE001
                     return "failed"
 
+    def _auto_accept_dialog(self, dialog) -> None:
+        """自动接受浏览器原生弹窗(alert/confirm/beforeunload)。
+
+        原生弹窗会阻塞后续所有页面操作(page.goto/点击都会挂起), 必须处理掉。
+        承认流程里我们总是要"确定/接受", 所以统一 accept。记一条日志便于观察
+        到底有没有原生弹窗触发。
+        """
+        try:
+            logger.info("自动接受原生弹窗 type=%s text=%r", dialog.type, dialog.message)
+            dialog.accept()
+        except Exception:  # noqa: BLE001
+            try:
+                dialog.dismiss()
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _confirm_success_popup(self, page: Page) -> bool:
+        """尝试点击 MIS "操作成功" 页面内自定义弹窗的"确定"按钮(原生交互路径)。
+
+        手动操作时, 提交后会弹出一个页面内 div 弹窗(非浏览器原生 alert), 点"确定"
+        后回到表格、料号显示为已承认。这里模拟这一步: 找到弹窗上文案为"确定"的
+        按钮/元素并点击。找不到或点不到都不报错——因为承认在点"提交"时其实已经
+        写库, 这一步只是走通原生交互、让页面状态自然刷新, 真正的成败判定仍以后续
+        "重载承认页读 HFState" 为准。返回是否点到了确定按钮(诊断用)。
+        """
+        # 常见的"确定"按钮形态: input[value=确定] / button / a / span, 覆盖多种写法。
+        selectors = [
+            "input[type='button'][value='确定']",
+            "input[type='submit'][value='确定']",
+            "button:has-text('确定')",
+            "a:has-text('确定')",
+            "span:has-text('确定')",
+            "div.ui-dialog-buttonset button",
+        ]
+        for sel in selectors:
+            try:
+                loc = page.locator(sel)
+                if loc.count() > 0 and loc.first.is_visible():
+                    loc.first.click(timeout=2000)
+                    logger.info("已点击操作成功弹窗的确定按钮 selector=%s", sel)
+                    return True
+            except Exception:  # noqa: BLE001
+                continue
+        return False
+
     def _wait_state_approved(self, page: Page, timeout_ms: int = 30000) -> bool:
         """轮询等待 #HFState 变为 '1'(已承认)。
 
@@ -434,6 +483,18 @@ class MisClient:
         # 正确做法: 提交一次后, 用 _open_approve_page 重新打开承认页, 让页面 JS
         # 再查一次后台——只有重载才能读到真实的最新状态。若重载后读到 '1' 即成功。
         self._click_submit(page)
+
+        # 双保险之"原生路径": 手动操作时提交后会弹出页面内"操作成功"弹窗, 点"确定"
+        # 才回到表格并刷新状态。这里先尽力走这条原生交互路径(点确定), 让 MIS 按它
+        # 自己的流程收尾。点不到也无妨——承认在点"提交"时已写库, 真正判定以下面的
+        # "重载承认页读 HFState" 为准。原生浏览器 alert 则由 open() 里注册的
+        # _auto_accept_dialog 兜底自动接受, 避免阻塞后续 goto。
+        try:
+            page.wait_for_timeout(800)
+            clicked = self._confirm_success_popup(page)
+            logger.info("提交后确定弹窗点击结果=%s 料号=%s", clicked, material_code)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("处理操作成功弹窗时异常(忽略): %s", exc)
 
         # 给后台一点时间处理异步承认, 再重载确认(最多重试几次, 兼容 MIS 慢)。
         deadline = time.monotonic() + 30.0
