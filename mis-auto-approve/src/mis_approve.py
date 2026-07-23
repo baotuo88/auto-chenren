@@ -258,8 +258,8 @@ class MisClient:
         except Exception:  # noqa: BLE001
             logger.warning("遮罩 .window-mask 未在 %sms 内消失,改用 DOM 事件提交", timeout_ms)
 
-    def _click_submit(self, page: Page) -> None:
-        """触发提交按钮 #Button1 的点击。
+    def _click_submit(self, page: Page) -> str:
+        """触发提交按钮 #Button1 的点击。返回实际使用的点击方式(诊断用)。
 
         MIS 页面的 .window-mask 遮罩经常盖在按钮上拦截 pointer 事件,
         Playwright 的常规 click 会因可点击性检查一直重试到超时(45s)。
@@ -269,9 +269,19 @@ class MisClient:
         """
         try:
             page.click("#Button1", timeout=3000)
+            return "click"
         except Exception:  # noqa: BLE001
             logger.warning("常规点击 #Button1 被遮罩拦截,改用 DOM click 事件强制提交")
-            page.eval_on_selector("#Button1", "el => el.click()")
+            try:
+                page.eval_on_selector("#Button1", "el => el.click()")
+                return "dom-click"
+            except Exception:  # noqa: BLE001
+                logger.warning("DOM click 也失败, 尝试 __doPostBack('Button1','')")
+                try:
+                    page.evaluate("() => __doPostBack('Button1','')")
+                    return "dopostback"
+                except Exception:  # noqa: BLE001
+                    return "failed"
 
     def _wait_state_approved(self, page: Page, timeout_ms: int = 30000) -> bool:
         """轮询等待 #HFState 变为 '1'(已承认)。
@@ -423,11 +433,33 @@ class MisClient:
         # 改法: 提交只点一次, 然后用 _wait_state_approved 轮询 #HFState 直到变 '1'。
         # 这只看服务器回发后的真实状态, 不依赖导航是否"干净完成", 只要承认真的
         # 生效就能在超时窗口内识别成功。仍然只点一次, 不会重复承认。
-        self._click_submit(page)
+        click_method = self._click_submit(page)
 
         # 轮询等待服务器把状态改成已承认(30s 窗口, 兼容 MIS 慢)。
         # 期间页面可能整页重载, wait_for_function 在导航后会自动重新求值, 无碍。
         approved = self._wait_state_approved(page, timeout_ms=30000)
+
+        # 诊断: 轮询结束后打印页面真实情况, 看清第一次提交后页面到底变成了什么。
+        # (URL 是否跳转、#HFState 元素是否还在、原始值多少、点击方式)。
+        try:
+            diag_url = page.url
+        except Exception:  # noqa: BLE001
+            diag_url = "?"
+        try:
+            hfstate_count = page.locator("#HFState").count()
+        except Exception:  # noqa: BLE001
+            hfstate_count = -1
+        diag_state = self._read_state(page)
+        logger.info(
+            "提交后诊断 料号=%s 点击方式=%s approved=%s URL=%s "
+            "#HFState存在=%s 当前值=%r",
+            material_code,
+            click_method,
+            approved,
+            diag_url,
+            hfstate_count,
+            diag_state,
+        )
 
         # 页面稳定后再做一次料号一致性校验, 避免极端情况下页面漂到别的料号。
         self._wait_mask_gone(page)
