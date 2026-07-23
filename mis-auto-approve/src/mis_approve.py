@@ -308,6 +308,37 @@ class MisClient:
         except Exception:  # noqa: BLE001
             logger.warning("#HFpn 未在 %sms 内填值, 继续按当前页面状态判定", timeout_ms)
 
+    def _read_state(self, page: Page) -> str:
+        """读取 #HFState 当前值(已 strip)。读不到返回空串。"""
+        try:
+            return (page.input_value("#HFState") or "").strip()
+        except Exception:  # noqa: BLE001
+            return ""
+
+    def _stable_state(self, page: Page, settle_ms: int = 1200) -> str:
+        """读取 #HFState 的"稳定"值, 规避 JS 异步回填造成的竞态误判。
+
+        承认页初始 HTML 里 #HFState 可能带默认值(疑似默认 '1'), 页面 JS 查完
+        后台确认真实状态后才会覆盖它。#HFpn 与 #HFState 的回填时机不一定同步,
+        若在 #HFpn 一有值就抢读 #HFState, 可能读到尚未被纠正的默认值, 把未承认
+        的料号误判成"已承认"而跳过提交。
+
+        这里连读两次、中间等 settle_ms: 只有两次读数一致才认为状态已稳定并返回;
+        若两次不一致, 说明 JS 仍在回填, 返回后一次(更接近真实)的值。宁可多等一下,
+        也不在状态漂移期内下判断。
+        """
+        first = self._read_state(page)
+        page.wait_for_timeout(settle_ms)
+        second = self._read_state(page)
+        if first != second:
+            logger.info(
+                "#HFState 读数在 %sms 内发生变化: %r -> %r, 采用后值",
+                settle_ms,
+                first,
+                second,
+            )
+        return second
+
     def approve_material(self, material_code: str) -> str:
         page = self.page
         base = self.cfg["base_url"].rstrip("/")
@@ -343,7 +374,25 @@ class MisClient:
                 f"承认页料号不匹配: 请求 {material_code}，页面 {loaded_code or '空'}"
             )
 
-        current_state = page.input_value("#HFState").strip()
+        # 关键: 用"稳定读数"判断是否已承认, 规避 #HFState 异步回填的竞态。
+        # 之前直接读一次 #HFState, 在服务器慢时会读到尚未被 JS 纠正的默认值,
+        # 把未承认料号误判为"已承认（无需重复提交）"而跳过真正的提交。
+        raw_state = self._read_state(page)
+        current_state = self._stable_state(page)
+        try:
+            accept_ddl = page.input_value("#acceptDDL")
+        except Exception:  # noqa: BLE001
+            accept_ddl = "?"
+        # 诊断日志: 打印进捷径判断时的原始/稳定状态与下拉框值。
+        # 放一个"确定未承认"的料号跑一遍, 即可证实 #HFState 的默认语义。
+        logger.info(
+            "承认页状态诊断 料号=%s HFpn=%s HFState(raw=%r stable=%r) acceptDDL=%r",
+            material_code,
+            loaded_code,
+            raw_state,
+            current_state,
+            accept_ddl,
+        )
         if current_state == "1":
             logger.info("料号 %s 当前状态已是已承认，跳过重复提交", material_code)
             return f"已承认（无需重复提交）: {material_code}"
