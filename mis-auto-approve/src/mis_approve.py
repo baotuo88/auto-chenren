@@ -358,7 +358,14 @@ class MisClient:
             )
         return second
 
-    def approve_material(self, material_code: str) -> str:
+    def _open_approve_page(self, material_code: str) -> tuple[str, str]:
+        """打开承认页, 等待 JS 回填, 返回 (页面料号, 稳定状态)。
+
+        关键: 这个 MIS 的承认是"异步生效"——点提交后, 后台会把料号承认掉,
+        但当前页面的 #HFState 隐藏域不会被刷新, 会一直停在本次加载时查到的值。
+        因此判断真实结果的唯一可靠方式, 就是"重新打开承认页", 让页面 JS 再查
+        一次后台。首次检查和提交后确认都复用这个方法。
+        """
         page = self.page
         base = self.cfg["base_url"].rstrip("/")
         approve_path = (
@@ -370,9 +377,6 @@ class MisClient:
             if approve_path.startswith(("http://", "https://"))
             else urljoin(base + "/", approve_path.lstrip("/"))
         )
-
-        # MIS 主界面使用 iframe，浏览器地址栏始终停留在 User/Default.aspx。
-        # 直接访问同源业务子页可复用登录 Cookie，也能稳定绕过页签 DOM。
         encoded_code = material_code.replace("-", "$")
         separator = "&" if "?" in approve_url else "?"
         page.goto(
@@ -380,35 +384,32 @@ class MisClient:
             wait_until="domcontentloaded",
         )
         page.wait_for_selector("#HFpn", state="attached")
-
-        # 关键: 页面 JS 用 par 参数异步查询后台后才回填 #HFpn / #HFState。
-        # 若在遮罩仍在(数据没加载完)时就读值, 会读到空的 HFState 而误判为未承认,
-        # 进而白点一次提交。先等遮罩消失, 再等 #HFpn 被填上非空值, 保证读到的是真实状态。
+        # 页面 JS 用 par 参数异步查询后台后才回填 #HFpn / #HFState。
+        # 先等遮罩消失、再等 #HFpn 有值, 保证读到的是后台查回来的真实状态。
         self._wait_mask_gone(page)
         self._wait_hfpn_filled(page)
-
         loaded_code = page.input_value("#HFpn").strip()
-        if loaded_code.upper() != material_code.strip().upper():
+        state = self._stable_state(page)
+        return loaded_code, state
+
+    def approve_material(self, material_code: str) -> str:
+        page = self.page
+        want = material_code.strip().upper()
+
+        # 打开承认页, 读取后台查回来的真实状态(方法内已等待 JS 回填)。
+        loaded_code, current_state = self._open_approve_page(material_code)
+        if loaded_code.upper() != want:
             raise MisApproveError(
                 f"承认页料号不匹配: 请求 {material_code}，页面 {loaded_code or '空'}"
             )
-
-        # 关键: 用"稳定读数"判断是否已承认, 规避 #HFState 异步回填的竞态。
-        # 之前直接读一次 #HFState, 在服务器慢时会读到尚未被 JS 纠正的默认值,
-        # 把未承认料号误判为"已承认（无需重复提交）"而跳过真正的提交。
-        raw_state = self._read_state(page)
-        current_state = self._stable_state(page)
         try:
             accept_ddl = page.input_value("#acceptDDL")
         except Exception:  # noqa: BLE001
             accept_ddl = "?"
-        # 诊断日志: 打印进捷径判断时的原始/稳定状态与下拉框值。
-        # 放一个"确定未承认"的料号跑一遍, 即可证实 #HFState 的默认语义。
         logger.info(
-            "承认页状态诊断 料号=%s HFpn=%s HFState(raw=%r stable=%r) acceptDDL=%r",
+            "承认页状态诊断 料号=%s HFpn=%s HFState(stable=%r) acceptDDL=%r",
             material_code,
             loaded_code,
-            raw_state,
             current_state,
             accept_ddl,
         )
@@ -423,55 +424,42 @@ class MisClient:
         # 让后续常规点击走顺;等不到也不放弃,_click_submit 会用 DOM 事件穿透遮罩。
         self._wait_mask_gone(page)
 
-        # 关键: 提交只点一次, 之后只轮询服务器真实状态!
-        # 承认提交是 ASP.NET 整页 postback。之前的写法依赖 expect_navigation +
-        # 提交后一次性读 #HFState 判定成败——MIS 服务器慢时, postback 已在服务端
-        # 生效(承认成功), 但客户端等不到干净的导航/回填, 就抛错判失败, 触发上层
-        # 重登重试; 重试再打开承认页读到 HFState=1, 显示"已承认（无需重复提交）"。
-        # 结果是: 明明第一次就成功了, 却白白多一次重登+重试, 日志里像"假失败"。
+        # 关键: 提交只点一次!
+        # 这个 MIS 的承认是"异步生效": 点提交后后台会把料号承认掉, 但当前页面的
+        # #HFState 隐藏域不会被刷新, 会一直停在本次加载时查到的旧值('0')。之前
+        # 盯着当前页轮询 #HFState 变 '1', 永远等不到, 白等超时后判失败 → 上层
+        # 重登重试 → 重试重新打开页面才读到 '1' 显示"已承认"。这就是"假失败+
+        # 已承认"的真正原因(实际第一次就承认成功了)。
         #
-        # 改法: 提交只点一次, 然后用 _wait_state_approved 轮询 #HFState 直到变 '1'。
-        # 这只看服务器回发后的真实状态, 不依赖导航是否"干净完成", 只要承认真的
-        # 生效就能在超时窗口内识别成功。仍然只点一次, 不会重复承认。
-        click_method = self._click_submit(page)
+        # 正确做法: 提交一次后, 用 _open_approve_page 重新打开承认页, 让页面 JS
+        # 再查一次后台——只有重载才能读到真实的最新状态。若重载后读到 '1' 即成功。
+        self._click_submit(page)
 
-        # 轮询等待服务器把状态改成已承认(30s 窗口, 兼容 MIS 慢)。
-        # 期间页面可能整页重载, wait_for_function 在导航后会自动重新求值, 无碍。
-        approved = self._wait_state_approved(page, timeout_ms=30000)
+        # 给后台一点时间处理异步承认, 再重载确认(最多重试几次, 兼容 MIS 慢)。
+        deadline = time.monotonic() + 30.0
+        attempt = 0
+        while True:
+            attempt += 1
+            page.wait_for_timeout(1500)
+            try:
+                reloaded_code, state_after = self._open_approve_page(material_code)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("提交后重载承认页失败(第%s次): %s", attempt, exc)
+                reloaded_code, state_after = "", ""
+            logger.info(
+                "提交后确认 料号=%s 第%s次重载 HFpn=%s HFState=%r",
+                material_code,
+                attempt,
+                reloaded_code,
+                state_after,
+            )
+            if reloaded_code and reloaded_code.upper() != want:
+                raise MisApproveError("提交后重载页面料号不匹配")
+            if state_after == "1":
+                return f"承认成功: {material_code}"
+            if time.monotonic() >= deadline:
+                break
 
-        # 诊断: 轮询结束后打印页面真实情况, 看清第一次提交后页面到底变成了什么。
-        # (URL 是否跳转、#HFState 元素是否还在、原始值多少、点击方式)。
-        try:
-            diag_url = page.url
-        except Exception:  # noqa: BLE001
-            diag_url = "?"
-        try:
-            hfstate_count = page.locator("#HFState").count()
-        except Exception:  # noqa: BLE001
-            hfstate_count = -1
-        diag_state = self._read_state(page)
-        logger.info(
-            "提交后诊断 料号=%s 点击方式=%s approved=%s URL=%s "
-            "#HFState存在=%s 当前值=%r",
-            material_code,
-            click_method,
-            approved,
-            diag_url,
-            hfstate_count,
-            diag_state,
-        )
-
-        # 页面稳定后再做一次料号一致性校验, 避免极端情况下页面漂到别的料号。
-        self._wait_mask_gone(page)
-        self._wait_hfpn_filled(page)
-        if page.locator("#HFpn").count() > 0:
-            loaded_after = page.input_value("#HFpn").strip().upper()
-            if loaded_after and loaded_after != material_code.strip().upper():
-                raise MisApproveError("提交后页面料号不匹配")
-
-        # 以轮询结果为准; 若轮询超时, 再兜底读一次当前稳定状态(可能刚好回填完)。
-        if approved or self._stable_state(page) == "1":
-            return f"承认成功: {material_code}"
         raise MisApproveError(f"提交后状态仍为未承认: {material_code}")
 
     def _open_menu_by_text(self, names: list[str]) -> None:
