@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 from pathlib import Path
 from typing import Any, Callable
 
@@ -23,6 +24,9 @@ class MailWorker:
         self.root = root
         self.status = "等待启动"
         self.last_error = ""
+        # 上次成功完成一轮轮询的 Unix 时间戳(epoch 秒)。前端据此判断是否停摆:
+        # 即便 status 显示"正在检查邮箱", 只要该时间超过轮询间隔数倍未更新, 即为卡死。
+        self.last_success_ts: float | None = None
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -48,6 +52,7 @@ class MailWorker:
                 interval = max(15, int(mail.get("poll_interval_sec") or 60))
                 if not mail.get("enabled"):
                     self.status = "邮件轮询已关闭"
+                    logger.info("邮件轮询已关闭 (mail.enabled=false)，跳过本轮，%ds 后重试", interval)
                 else:
                     self.status = "正在检查邮箱"
                     processed_path = Path(mail.get("processed_file") or "data/processed_uids.txt")
@@ -56,12 +61,26 @@ class MailWorker:
                     known = load_processed(processed_path)
                     max_retries = int(mail.get("max_failed_retries") or 3)
                     skip_uids = self.tasks.known_mail_uids(max_retries)
+                    fetched = 0
+                    submitted = 0
+                    skipped = 0
                     for item in fetch_pending_mails(cfg):
+                        fetched += 1
                         if str(item.uid) in known or item.uid in skip_uids:
+                            skipped += 1
                             continue
                         self.tasks.submit(item.material_code, "mail", item.uid)
+                        submitted += 1
+                    logger.info(
+                        "邮件轮询完成: 命中待处理 %d 封, 去重跳过 %d 封, 新投递 %d 封 (间隔 %ds)",
+                        fetched,
+                        skipped,
+                        submitted,
+                        interval,
+                    )
                     self.status = "邮件轮询正常"
                     self.last_error = ""
+                    self.last_success_ts = time.time()
             except Exception as exc:  # noqa: BLE001
                 logger.exception("邮箱轮询失败")
                 self.status = "邮件轮询失败"

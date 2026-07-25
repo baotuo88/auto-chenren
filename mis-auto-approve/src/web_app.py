@@ -33,6 +33,40 @@ CONFIG_PATH = os.getenv("CONFIG_PATH", str(ROOT / "config.yaml"))
 SETTINGS_PATH = os.getenv("WEB_SETTINGS_PATH", str(DATA / "settings.enc"))
 
 
+def _humanize_ago(ts: float | None) -> str:
+    """把上次成功轮询的时间戳转成 '3 分钟前' 这类人话; 从未成功过则返回 '尚无成功记录'。"""
+    if not ts:
+        return "尚无成功记录"
+    import time
+
+    delta = int(time.time() - ts)
+    if delta < 60:
+        return f"{delta} 秒前"
+    if delta < 3600:
+        return f"{delta // 60} 分钟前"
+    if delta < 86400:
+        return f"{delta // 3600} 小时前"
+    return f"{delta // 86400} 天前"
+
+
+def _is_stalled(ts: float | None, poll_interval_sec: Any) -> bool:
+    """判断轮询是否停摆: 距上次成功超过 (轮询间隔 x 4, 且至少 300 秒) 即视为异常。
+
+    用倍数而非固定阈值, 是为了兼容不同轮询间隔的配置; 从未成功过(ts 为空)时不算停摆,
+    避免刚启动尚未跑完第一轮就误报。
+    """
+    if not ts:
+        return False
+    import time
+
+    try:
+        interval = int(poll_interval_sec or 60)
+    except (TypeError, ValueError):
+        interval = 60
+    threshold = max(interval * 4, 300)
+    return (time.time() - ts) > threshold
+
+
 def create_app(test_config: dict[str, Any] | None = None) -> Flask:
     app = Flask(
         __name__,
@@ -118,6 +152,11 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
             "mis_reachable": reachable,
             "mail_status": mail_worker.status,
             "mail_error": mail_worker.last_error,
+            "mail_last_success": _humanize_ago(mail_worker.last_success_ts),
+            "mail_stalled": _is_stalled(
+                mail_worker.last_success_ts,
+                (store.load().get("mail") or {}).get("poll_interval_sec"),
+            ),
         }
 
     @app.get("/login")

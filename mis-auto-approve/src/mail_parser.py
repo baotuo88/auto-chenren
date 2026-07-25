@@ -108,7 +108,16 @@ def fetch_pending_mails(cfg: dict, skip_uids: set[int] | None = None) -> list[Ap
     since_dt = _parse_since(mail_cfg.get("since"))
 
     results: list[ApproveMail] = []
-    with IMAPClient(mail_cfg["imap_host"], port=int(mail_cfg.get("imap_port", 993)), ssl=True) as client:
+    # 必须给 IMAP 设 socket 超时: 否则某次连接在网络抖动/服务器空闲踢连接时会永久
+    # 阻塞在 read 上, 使 mail_worker 线程"活着但永不返回"——表现为邮件轮询在某一刻
+    # 静默停摆(不抛异常/不打日志), 而 Web 仍正常。超时后抛异常, 被 _run 捕获并下一轮重试。
+    imap_timeout = float(mail_cfg.get("imap_timeout_sec") or 30)
+    with IMAPClient(
+        mail_cfg["imap_host"],
+        port=int(mail_cfg.get("imap_port", 993)),
+        ssl=True,
+        timeout=imap_timeout,
+    ) as client:
         client.login(mail_cfg["username"], mail_cfg["password"])
         client.select_folder(mail_cfg.get("folder") or "INBOX")
 
