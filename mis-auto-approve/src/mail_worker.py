@@ -27,6 +27,9 @@ class MailWorker:
         # 上次成功完成一轮轮询的 Unix 时间戳(epoch 秒)。前端据此判断是否停摆:
         # 即便 status 显示"正在检查邮箱", 只要该时间超过轮询间隔数倍未更新, 即为卡死。
         self.last_success_ts: float | None = None
+        # 上一轮轮询的处理数, 供前端概览显示"上轮: 命中 x / 新投递 y"。
+        self.last_fetched = 0
+        self.last_submitted = 0
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -81,6 +84,8 @@ class MailWorker:
                     self.status = "邮件轮询正常"
                     self.last_error = ""
                     self.last_success_ts = time.time()
+                    self.last_fetched = fetched
+                    self.last_submitted = submitted
             except Exception as exc:  # noqa: BLE001
                 logger.exception("邮箱轮询失败")
                 self.status = "邮件轮询失败"

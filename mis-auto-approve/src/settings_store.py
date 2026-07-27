@@ -150,6 +150,11 @@ def merge_web_settings(
         mail["poll_interval_sec"] = _bounded_int(
             form.get("poll_interval_sec"), 15, 3600, "轮询间隔"
         )
+        # 单轮最多拉取的最近邮件数: 与 UNSEEN 未读搜索取并集后去重。
+        # 值越大越能兜住"已被点开(变已读)且积压较多"的邮件, 代价是每轮多拉几封做判定。
+        mail["max_fetch"] = _bounded_int(
+            form.get("mail_max_fetch"), 10, 500, "单轮最大拉取数"
+        )
         # 邮件起始时间: 空字符串表示不限制, 只收比它更新的邮件
         # 前端用 <input type="datetime-local">, 值形如 "2026-07-21T08:00"(本地时区语义)
         since_raw = (form.get("mail_since") or "").strip()

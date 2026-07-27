@@ -127,10 +127,17 @@ def fetch_pending_mails(cfg: dict, skip_uids: set[int] | None = None) -> list[Ap
         if since_dt is not None:
             base_criteria = ["SINCE", since_dt.date()]
 
-        uids = client.search(base_criteria + ["UNSEEN"]) if base_criteria else client.search(["UNSEEN"])
-        if not uids:
-            fallback = client.search(base_criteria + ["ALL"]) if base_criteria else client.search(["ALL"])
-            uids = fallback[-50:]
+        # 双路搜索合并, 消除"手动点开导致漏检":
+        # 1) UNSEEN: 抓所有未读——保证没被人点开过的邮件一封不漏(即便掉出最近 N 封窗口)
+        # 2) 最近 N 封 ALL: 兜住"已被人手动点开、已从未读消失"的邮件(用户最初担心的场景)
+        # 两批取并集后逐封按 UID 去重(processed_uids.txt + 数据库), 已读/未读不再参与判定。
+        max_fetch = max(1, int(mail_cfg.get("max_fetch") or 50))
+        unseen_uids = (
+            client.search(base_criteria + ["UNSEEN"]) if base_criteria else client.search(["UNSEEN"])
+        )
+        all_uids = client.search(base_criteria + ["ALL"]) if base_criteria else client.search(["ALL"])
+        recent_uids = all_uids[-max_fetch:]
+        uids = sorted(set(unseen_uids) | set(recent_uids))
 
         for uid in uids:
             if str(uid) in processed:

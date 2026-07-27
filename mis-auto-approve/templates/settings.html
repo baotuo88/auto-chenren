@@ -157,6 +157,25 @@
           </div>
         </div>
       </div>
+      <div class="form-block">
+        <h2>单轮最大拉取数</h2>
+        <p class="field-hint">每轮除了抓全部未读，还会额外回看最近这么多封邮件，用来兜住"已被手动点开、已从未读消失"的邮件。是否重复由去重记录判定，调大更保险、略增 IO。允许 10–500 封。</p>
+        <div class="form-grid">
+          <label>
+            最近封数
+            <input
+              id="mail_max_fetch"
+              name="mail_max_fetch"
+              type="number"
+              min="10"
+              max="500"
+              step="1"
+              value="{{ settings.mail.max_fetch or 50 }}"
+              required
+            >
+          </label>
+        </div>
+      </div>
       {% elif settings_section == 'security' %}
       <div class="form-block">
         <h2>管理密码</h2>

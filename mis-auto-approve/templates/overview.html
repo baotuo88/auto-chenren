@@ -19,7 +19,7 @@
   <article class="metric-card">
     <span>邮箱监听</span>
     <strong class="{{ 'bad' if mail_stalled else ('ok' if '正常' in mail_status else '') }}">{{ '疑似停摆' if mail_stalled else mail_status }}</strong>
-    <small>{{ mail_error or ('最近成功:' ~ mail_last_success ~ ' · 每 ' ~ settings.mail.poll_interval_sec ~ ' 秒检查') }}</small>
+    <small>{{ mail_error or ('最近成功:' ~ mail_last_success ~ ' · 上轮命中 ' ~ mail_last_fetched ~ ' / 新投递 ' ~ mail_last_submitted ~ ' · 每 ' ~ settings.mail.poll_interval_sec ~ ' 秒检查') }}</small>
   </article>
   <article class="metric-card">
     <span>近期任务</span>

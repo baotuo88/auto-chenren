@@ -157,6 +157,8 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
                 mail_worker.last_success_ts,
                 (store.load().get("mail") or {}).get("poll_interval_sec"),
             ),
+            "mail_last_fetched": mail_worker.last_fetched,
+            "mail_last_submitted": mail_worker.last_submitted,
         }
 
     @app.get("/login")
