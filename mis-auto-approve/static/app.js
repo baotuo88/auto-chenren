@@ -155,5 +155,5 @@ document.querySelectorAll('[data-since-preset]').forEach((button) => {
 });
 
 function statusLabel(status) {
-  return { queued: '排队中', running: '执行中', success: '成功', failed: '失败' }[status] || status;
+  return { queued: '排队中', running: '执行中', success: '成功', failed: '失败', skipped: '跳过' }[status] || status;
 }

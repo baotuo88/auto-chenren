@@ -113,8 +113,9 @@ class TaskService:
         now = _now()
         skip_hours = self._duplicate_skip_hours()
         with self._connect() as conn:
-            # 1) 同料号去重: 若已有 queued/running 的同料号任务, 直接落成一条 success 记录标注为重复,
+            # 1) 同料号去重: 若已有 queued/running 的同料号任务, 直接落成一条 skipped 记录标注为重复,
             #    既不占用 Playwright 也保留邮件追溯痕迹, mail_uid 也会被 known_mail_uids 记住避免下次再拉。
+            #    状态用 skipped 而非 success, 避免重复料号被计入"成功"统计导致数字虚高。
             row = conn.execute(
                 "SELECT id FROM tasks WHERE material_code = ? AND status IN ('queued', 'running') "
                 "ORDER BY created_at DESC LIMIT 1",
@@ -123,7 +124,7 @@ class TaskService:
             if row is not None:
                 conn.execute(
                     "INSERT INTO tasks (id, material_code, source, mail_uid, status, message, created_at, updated_at) "
-                    "VALUES (?, ?, ?, ?, 'success', ?, ?, ?)",
+                    "VALUES (?, ?, ?, ?, 'skipped', ?, ?, ?)",
                     (
                         task_id,
                         material_code,
@@ -137,8 +138,8 @@ class TaskService:
                 return task_id
 
             # 2) 历史成功去重: 过去 skip_hours 小时内已 success 则跳过,不再打开浏览器。
-            #    这里的 success 包含真实承认成功和 MIS 返回的"无需重复提交",
-            #    也包含上面那条重复合并写入的 success,均可作为跳过依据。
+            #    去重依据仍然只看真实的 success (真实承认成功 / MIS 返回"无需重复提交"),
+            #    命中后落一条 skipped 记录 (而非 success), 避免重复计入成功统计。
             if skip_hours > 0:
                 cutoff = (
                     datetime.now().astimezone() - timedelta(hours=skip_hours)
@@ -152,7 +153,7 @@ class TaskService:
                 if hist is not None:
                     conn.execute(
                         "INSERT INTO tasks (id, material_code, source, mail_uid, status, message, created_at, updated_at) "
-                        "VALUES (?, ?, ?, ?, 'success', ?, ?, ?)",
+                        "VALUES (?, ?, ?, ?, 'skipped', ?, ?, ?)",
                         (
                             task_id,
                             material_code,
@@ -247,6 +248,7 @@ class TaskService:
             "running": by_status.get("running", 0),
             "success": by_status.get("success", 0),
             "failed": by_status.get("failed", 0),
+            "skipped": by_status.get("skipped", 0),
             "today_success": int(today_row["cnt"]) if today_row else 0,
         }
 
@@ -259,13 +261,14 @@ class TaskService:
         """已知不需要再投递的 UID 集合。
 
         包含两类:
-        - 已在队列/运行/成功状态: 避免重复投递
+        - 已在队列/运行/成功/跳过状态: 避免重复投递
+          (skipped 是重复料号的合并记录, 同样代表该 UID 已处理过, 必须计入避免下轮再拉)
         - 失败次数达到 max_failed_retries: 避免无限重试
         """
         with self._connect() as conn:
             rows = conn.execute(
                 "SELECT mail_uid, "
-                "SUM(CASE WHEN status IN ('queued','running','success') THEN 1 ELSE 0 END) AS active, "
+                "SUM(CASE WHEN status IN ('queued','running','success','skipped') THEN 1 ELSE 0 END) AS active, "
                 "SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS failed_cnt "
                 "FROM tasks WHERE mail_uid IS NOT NULL GROUP BY mail_uid"
             ).fetchall()
@@ -417,6 +420,15 @@ class TaskService:
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_tasks_created_at ON tasks(created_at)"
             )
+            # 一次性数据订正: 早期版本把"跳过重复料号"记录也写成 status='success',
+            # 导致成功统计虚高。这里把这类历史记录订正为 'skipped'。
+            # 用 message 前缀精准匹配, 不会误伤真实成功记录(其 message 为"承认成功:…"等)。
+            cur = conn.execute(
+                "UPDATE tasks SET status = 'skipped' "
+                "WHERE status = 'success' AND message LIKE '跳过重复料号%'"
+            )
+            if cur.rowcount:
+                logger.info("订正历史跳过记录 %s 条: success -> skipped", cur.rowcount)
 
 
 def _now() -> str:

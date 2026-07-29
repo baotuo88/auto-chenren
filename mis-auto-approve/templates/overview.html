@@ -69,7 +69,7 @@
         <tr>
           <td class="mono">{{ task.material_code }}</td>
           <td>{{ 'Web 手工' if task.source == 'web' else '企业邮箱' }}</td>
-          <td><span class="task-state {{ task.status }}">{{ {'queued':'排队中','running':'执行中','success':'成功','failed':'失败'}[task.status] }}</span></td>
+          <td><span class="task-state {{ task.status }}">{{ {'queued':'排队中','running':'执行中','success':'成功','failed':'失败','skipped':'跳过'}.get(task.status, task.status) }}</span></td>
           <td>{{ task.message }}</td>
           <td class="mono subdued">{{ task.updated_at }}</td>
         </tr>

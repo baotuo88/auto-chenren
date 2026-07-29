@@ -26,6 +26,11 @@
     <small>累计承认成功</small>
   </article>
   <article class="metric-card">
+    <span>跳过重复</span>
+    <strong data-stat="skipped">{{ stats.skipped }}</strong>
+    <small>同料号已处理跳过</small>
+  </article>
+  <article class="metric-card">
     <span>失败</span>
     <strong class="{{ 'bad' if stats.failed else '' }}" data-stat="failed">{{ stats.failed }}</strong>
     <small>需人工复核</small>
@@ -37,7 +42,7 @@
     <label class="filter-field">
       <span>状态</span>
       <select name="status">
-        {% for value, label in [('all','全部'),('success','成功'),('failed','失败'),('running','执行中'),('queued','排队中')] %}
+        {% for value, label in [('all','全部'),('success','成功'),('skipped','跳过重复'),('failed','失败'),('running','执行中'),('queued','排队中')] %}
         <option value="{{ value }}" {{ 'selected' if filter_status == value }}>{{ label }}</option>
         {% endfor %}
       </select>
@@ -76,7 +81,7 @@
         <tr>
           <td class="mono">{{ task.material_code }}</td>
           <td>{{ 'Web 手工' if task.source == 'web' else '企业邮箱' }}</td>
-          <td><span class="task-state {{ task.status }}">{{ {'queued':'排队中','running':'执行中','success':'成功','failed':'失败'}[task.status] }}</span></td>
+          <td><span class="task-state {{ task.status }}">{{ {'queued':'排队中','running':'执行中','success':'成功','failed':'失败','skipped':'跳过'}.get(task.status, task.status) }}</span></td>
           <td>{{ task.message }}</td>
           <td class="mono subdued">{{ task.updated_at }}</td>
         </tr>

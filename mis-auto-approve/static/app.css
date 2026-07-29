@@ -405,6 +405,7 @@ th {
 .task-state.running { background: #fff0cf; color: var(--amber); }
 .task-state.success { background: var(--cyan); color: var(--green); }
 .task-state.failed { background: #fee4e2; color: var(--red); }
+.task-state.skipped { background: #eef0ef; color: #6b7280; }
 
 .settings-layout {
   display: grid;
