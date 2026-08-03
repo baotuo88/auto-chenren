@@ -153,7 +153,7 @@ def merge_web_settings(
         # 单轮最多拉取的最近邮件数: 与 UNSEEN 未读搜索取并集后去重。
         # 值越大越能兜住"已被点开(变已读)且积压较多"的邮件, 代价是每轮多拉几封做判定。
         mail["max_fetch"] = _bounded_int(
-            form.get("mail_max_fetch"), 10, 500, "单轮最大拉取数"
+            form.get("mail_max_fetch"), 10, 500, "单轮最大拉取数", default=50
         )
         # 邮件起始时间: 空字符串表示不限制, 只收比它更新的邮件
         # 前端用 <input type="datetime-local">, 值形如 "2026-07-21T08:00"(本地时区语义)
@@ -177,9 +177,23 @@ def merge_web_settings(
     return data
 
 
-def _bounded_int(value: str | None, minimum: int, maximum: int, label: str) -> int:
+def _bounded_int(
+    value: str | None,
+    minimum: int,
+    maximum: int,
+    label: str,
+    default: int | None = None,
+) -> int:
+    """把表单字符串转成受限整数。
+
+    value 为空(缺失/空串)时: 若提供了 default 则回退到 default, 否则报错。
+    这样新增的可选字段(如 max_fetch)在表单未带该字段时不会导致整个保存失败。
+    """
+    raw = (value or "").strip()
+    if not raw and default is not None:
+        return default
     try:
-        result = int(value or "")
+        result = int(raw)
     except ValueError as exc:
         raise SettingsError(f"{label}必须是整数") from exc
     if not minimum <= result <= maximum:
