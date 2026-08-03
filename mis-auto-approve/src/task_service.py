@@ -199,26 +199,49 @@ class TaskService:
         keyword: str | None = None,
         date_from: str | None = None,
         date_to: str | None = None,
-        limit: int = 200,
+        page: int = 1,
+        page_size: int = 20,
     ) -> list[dict[str, Any]]:
-        """按条件筛选任务记录, 供任务记录页的日志检索用。
+        """按条件筛选任务记录(分页), 供任务记录页的日志检索用。
 
         status: queued/running/success/failed/skipped, None 或 'all' 表示不限。
         source: web/mail, None 或 'all' 表示不限。
         keyword: 料号模糊匹配(不区分大小写)。
         date_from/date_to: 按本地日期(YYYY-MM-DD)过滤 created_at, 含首尾两端; 任一端留空表示不限。
+        page: 页码(从 1 开始); page_size: 每页条数。
         """
+        page = max(1, int(page))
+        page_size = max(1, min(int(page_size), 200))
         clauses, params = self._filter_clauses(
             status, source, keyword, date_from, date_to
         )
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
-        params.append(max(1, min(int(limit), 1000)))
+        params.extend([page_size, (page - 1) * page_size])
         with self._connect() as conn:
             rows = conn.execute(
-                f"SELECT * FROM tasks {where} ORDER BY created_at DESC LIMIT ?",
+                f"SELECT * FROM tasks {where} ORDER BY created_at DESC LIMIT ? OFFSET ?",
                 params,
             ).fetchall()
         return [dict(row) for row in rows]
+
+    def count(
+        self,
+        status: str | None = None,
+        source: str | None = None,
+        keyword: str | None = None,
+        date_from: str | None = None,
+        date_to: str | None = None,
+    ) -> int:
+        """与 search() 同口径的命中总条数, 供分页计算总页数。"""
+        clauses, params = self._filter_clauses(
+            status, source, keyword, date_from, date_to
+        )
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        with self._connect() as conn:
+            row = conn.execute(
+                f"SELECT COUNT(*) AS cnt FROM tasks {where}", params
+            ).fetchone()
+        return int(row["cnt"]) if row else 0
 
     @staticmethod
     def _filter_clauses(

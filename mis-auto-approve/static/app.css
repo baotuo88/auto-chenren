@@ -357,6 +357,32 @@ input:focus {
 .secondary { background: transparent; color: var(--green); }
 .full { width: 100%; margin-top: 22px; }
 
+.pager {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  margin-top: 16px;
+  padding-top: 16px;
+  border-top: 1px solid #dfe4e2;
+  flex-wrap: wrap;
+}
+
+.pager-info {
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.pager-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.pager-actions button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
 .active-task {
   border-left: 3px solid var(--green);
   padding: 4px 0 4px 16px;

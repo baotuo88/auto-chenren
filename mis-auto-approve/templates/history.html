@@ -67,6 +67,14 @@
       <span>料号关键字</span>
       <input name="q" value="{{ filter_keyword }}" placeholder="如 WH-B521 或 CN032" autocomplete="off">
     </label>
+    <label class="filter-field">
+      <span>每页</span>
+      <select name="page_size">
+        {% for value in [20, 50, 100] %}
+        <option value="{{ value }}" {{ 'selected' if pagination.page_size == value }}>{{ value }} 条</option>
+        {% endfor %}
+      </select>
+    </label>
     <div class="filter-actions">
       <button class="primary" type="submit">筛选</button>
       <a class="secondary" href="{{ url_for('history_page') }}">重置</a>
@@ -98,6 +106,20 @@
         {% endfor %}
       </tbody>
     </table>
+  </div>
+
+  <div class="pager" id="pager" data-current-page="{{ pagination.page }}">
+    <span class="pager-info" id="pager-info">
+      {% if pagination.total %}
+      第 {{ pagination.start }}–{{ pagination.end }} 条 / 共 {{ pagination.total }} 条 · 第 {{ pagination.page }}/{{ pagination.total_pages }} 页
+      {% else %}
+      共 0 条
+      {% endif %}
+    </span>
+    <div class="pager-actions">
+      <button class="secondary" type="button" id="pager-prev" data-page="{{ pagination.page - 1 }}" {{ 'disabled' if not pagination.has_prev }}>上一页</button>
+      <button class="secondary" type="button" id="pager-next" data-page="{{ pagination.page + 1 }}" {{ 'disabled' if not pagination.has_next }}>下一页</button>
+    </div>
   </div>
 </section>
 {% endblock %}

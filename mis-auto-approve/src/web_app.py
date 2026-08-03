@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import atexit
+import math
 import os
 import re
 import secrets
@@ -196,25 +197,70 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
     def approve_page():
         return render_template("approve.html", active_nav="approve")
 
-    @app.get("/history")
-    @_login_required
-    def history_page():
+    def _read_filters():
+        """从查询参数读取筛选 + 分页条件, 供 /history 与 /api/tasks 共用。"""
         status = request.args.get("status", "all")
         source = request.args.get("source", "all")
         keyword = request.args.get("q", "").strip()
         date_from = request.args.get("date_from", "").strip()
         date_to = request.args.get("date_to", "").strip()
+        try:
+            page = max(1, int(request.args.get("page", 1)))
+        except (TypeError, ValueError):
+            page = 1
+        try:
+            page_size = int(request.args.get("page_size", 20))
+        except (TypeError, ValueError):
+            page_size = 20
+        if page_size not in (20, 50, 100):
+            page_size = 20
+        return status, source, keyword, date_from, date_to, page, page_size
+
+    def _paged_result():
+        """按当前筛选返回 (记录列表, 统计, 分页信息)。"""
+        status, source, keyword, date_from, date_to, page, page_size = _read_filters()
+        total = tasks.count(
+            status=status,
+            source=source,
+            keyword=keyword,
+            date_from=date_from or None,
+            date_to=date_to or None,
+        )
+        total_pages = max(1, math.ceil(total / page_size)) if total else 1
+        page = min(page, total_pages)
+        rows = tasks.search(
+            status=status,
+            source=source,
+            keyword=keyword,
+            date_from=date_from or None,
+            date_to=date_to or None,
+            page=page,
+            page_size=page_size,
+        )
+        stats = tasks.stats(date_from=date_from or None, date_to=date_to or None)
+        pagination = {
+            "page": page,
+            "page_size": page_size,
+            "total": total,
+            "total_pages": total_pages,
+            "has_prev": page > 1,
+            "has_next": page < total_pages,
+            "start": (page - 1) * page_size + 1 if total else 0,
+            "end": min(page * page_size, total),
+        }
+        return rows, stats, pagination, (status, source, keyword, date_from, date_to)
+
+    @app.get("/history")
+    @_login_required
+    def history_page():
+        rows, stats, pagination, filters = _paged_result()
+        status, source, keyword, date_from, date_to = filters
         return render_template(
             "history.html",
             active_nav="history",
-            tasks=tasks.search(
-                status=status,
-                source=source,
-                keyword=keyword,
-                date_from=date_from or None,
-                date_to=date_to or None,
-            ),
-            stats=tasks.stats(date_from=date_from or None, date_to=date_to or None),
+            tasks=rows,
+            stats=stats,
+            pagination=pagination,
             filter_status=status,
             filter_source=source,
             filter_keyword=keyword,
@@ -314,25 +360,13 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
     @app.get("/api/tasks")
     @_login_required
     def task_list():
-        status = request.args.get("status", "all")
-        source = request.args.get("source", "all")
-        keyword = request.args.get("q", "").strip()
-        date_from = request.args.get("date_from", "").strip()
-        date_to = request.args.get("date_to", "").strip()
+        rows, stats, pagination, _ = _paged_result()
         return jsonify(
             {
                 "ok": True,
-                "tasks": tasks.search(
-                    status=status,
-                    source=source,
-                    keyword=keyword,
-                    date_from=date_from or None,
-                    date_to=date_to or None,
-                ),
-                "stats": tasks.stats(
-                    date_from=date_from or None,
-                    date_to=date_to or None,
-                ),
+                "tasks": rows,
+                "stats": stats,
+                "pagination": pagination,
             }
         )
 

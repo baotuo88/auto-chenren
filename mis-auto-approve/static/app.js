@@ -59,7 +59,15 @@ function setActiveTask(code, status, message) {
   state.textContent = statusLabel(status);
 }
 
-document.querySelector('#refresh-tasks')?.addEventListener('click', refreshTasks);
+document.querySelector('#refresh-tasks')?.addEventListener('click', () => refreshTasks());
+
+// 当前页码: 初始值取服务端渲染的分页信息, 之后由翻页按钮维护。
+let currentPage = Number(document.querySelector('#pager')?.dataset.currentPage) || 1;
+
+function currentPageSize() {
+  const val = Number(document.querySelector('#filter-form [name="page_size"]')?.value);
+  return [20, 50, 100].includes(val) ? val : 20;
+}
 
 function currentFilterQuery() {
   const form = document.querySelector('#filter-form');
@@ -75,8 +83,49 @@ function currentFilterQuery() {
   if (q) params.set('q', q);
   if (dateFrom) params.set('date_from', dateFrom);
   if (dateTo) params.set('date_to', dateTo);
+  params.set('page', currentPage);
+  params.set('page_size', currentPageSize());
   const query = params.toString();
   return query ? `?${query}` : '';
+}
+
+// 翻页按钮 + 每页条数切换: 走 AJAX 刷新, 不整页跳转。
+document.querySelector('#pager')?.addEventListener('click', (event) => {
+  const btn = event.target.closest('button[data-page]');
+  if (!btn || btn.disabled) return;
+  const target = Number(btn.dataset.page);
+  if (target >= 1) {
+    currentPage = target;
+    refreshTasks();
+  }
+});
+
+// 每页条数变化时回到第 1 页; 筛选条件变化(表单提交)本就整页刷新, 无需额外处理。
+document.querySelector('#filter-form [name="page_size"]')?.addEventListener('change', () => {
+  currentPage = 1;
+  refreshTasks();
+});
+
+function renderPager(pg) {
+  if (!pg) return;
+  const info = document.querySelector('#pager-info');
+  if (info) {
+    info.textContent = pg.total
+      ? `第 ${pg.start}–${pg.end} 条 / 共 ${pg.total} 条 · 第 ${pg.page}/${pg.total_pages} 页`
+      : '共 0 条';
+  }
+  const prev = document.querySelector('#pager-prev');
+  const next = document.querySelector('#pager-next');
+  if (prev) {
+    prev.disabled = !pg.has_prev;
+    prev.dataset.page = pg.page - 1;
+  }
+  if (next) {
+    next.disabled = !pg.has_next;
+    next.dataset.page = pg.page + 1;
+  }
+  // 服务端可能因越界把 page 收敛回有效范围, 同步回本地。
+  currentPage = pg.page;
 }
 
 function applyStats(stats) {
@@ -103,6 +152,7 @@ async function refreshTasks() {
     const data = await response.json();
     if (!response.ok) throw new Error(data.error || '读取任务失败');
     applyStats(data.stats);
+    renderPager(data.pagination);
     if (!data.tasks.length) {
       tbody.innerHTML = '<tr><td colspan="5" class="empty">没有符合条件的记录</td></tr>';
       return;
