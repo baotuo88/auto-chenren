@@ -68,9 +68,13 @@ function currentFilterQuery() {
   const status = form.querySelector('[name="status"]')?.value;
   const source = form.querySelector('[name="source"]')?.value;
   const q = form.querySelector('[name="q"]')?.value?.trim();
+  const dateFrom = form.querySelector('[name="date_from"]')?.value?.trim();
+  const dateTo = form.querySelector('[name="date_to"]')?.value?.trim();
   if (status && status !== 'all') params.set('status', status);
   if (source && source !== 'all') params.set('source', source);
   if (q) params.set('q', q);
+  if (dateFrom) params.set('date_from', dateFrom);
+  if (dateTo) params.set('date_to', dateTo);
   const query = params.toString();
   return query ? `?${query}` : '';
 }
@@ -86,15 +90,24 @@ function applyStats(stats) {
 async function refreshTasks() {
   const tbody = document.querySelector('#task-table');
   if (!tbody) return;
-  const response = await fetch(`/api/tasks${currentFilterQuery()}`);
-  const data = await response.json();
-  if (!response.ok) return;
-  applyStats(data.stats);
-  if (!data.tasks.length) {
-    tbody.innerHTML = '<tr><td colspan="5" class="empty">没有符合条件的记录</td></tr>';
-    return;
+  // 刷新期间禁用按钮并给出"刷新中"反馈, 避免连点; 网络抖动/后端偶发错误时
+  // 走 catch 明确提示, 而不是静默什么都不发生(那样用户会以为"刷新坏了")。
+  const btn = document.querySelector('#refresh-tasks');
+  const btnText = btn ? btn.textContent : '';
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = '刷新中…';
   }
-  tbody.replaceChildren(...data.tasks.map((task) => {
+  try {
+    const response = await fetch(`/api/tasks${currentFilterQuery()}`);
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || '读取任务失败');
+    applyStats(data.stats);
+    if (!data.tasks.length) {
+      tbody.innerHTML = '<tr><td colspan="5" class="empty">没有符合条件的记录</td></tr>';
+      return;
+    }
+    tbody.replaceChildren(...data.tasks.map((task) => {
     const row = document.createElement('tr');
     [task.material_code, task.source === 'web' ? 'Web 手工' : '企业邮箱'].forEach((text, index) => {
       const cell = document.createElement('td');
@@ -116,7 +129,15 @@ async function refreshTasks() {
     time.textContent = task.updated_at;
     row.appendChild(time);
     return row;
-  }));
+    }));
+  } catch (error) {
+    tbody.innerHTML = `<tr><td colspan="5" class="empty">刷新失败: ${error.message}，请重试</td></tr>`;
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = btnText;
+    }
+  }
 }
 
 document.querySelectorAll('[data-poll-sec]').forEach((button) => {

@@ -55,6 +55,14 @@
         {% endfor %}
       </select>
     </label>
+    <label class="filter-field">
+      <span>起始日期</span>
+      <input type="date" name="date_from" value="{{ filter_date_from }}">
+    </label>
+    <label class="filter-field">
+      <span>结束日期</span>
+      <input type="date" name="date_to" value="{{ filter_date_to }}">
+    </label>
     <label class="filter-field grow">
       <span>料号关键字</span>
       <input name="q" value="{{ filter_keyword }}" placeholder="如 WH-B521 或 CN032" autocomplete="off">

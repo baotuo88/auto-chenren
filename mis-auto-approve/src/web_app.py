@@ -202,14 +202,24 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
         status = request.args.get("status", "all")
         source = request.args.get("source", "all")
         keyword = request.args.get("q", "").strip()
+        date_from = request.args.get("date_from", "").strip()
+        date_to = request.args.get("date_to", "").strip()
         return render_template(
             "history.html",
             active_nav="history",
-            tasks=tasks.search(status=status, source=source, keyword=keyword),
-            stats=tasks.stats(),
+            tasks=tasks.search(
+                status=status,
+                source=source,
+                keyword=keyword,
+                date_from=date_from or None,
+                date_to=date_to or None,
+            ),
+            stats=tasks.stats(date_from=date_from or None, date_to=date_to or None),
             filter_status=status,
             filter_source=source,
             filter_keyword=keyword,
+            filter_date_from=date_from,
+            filter_date_to=date_to,
         )
 
     SETTINGS_SECTIONS = {
@@ -307,11 +317,22 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
         status = request.args.get("status", "all")
         source = request.args.get("source", "all")
         keyword = request.args.get("q", "").strip()
+        date_from = request.args.get("date_from", "").strip()
+        date_to = request.args.get("date_to", "").strip()
         return jsonify(
             {
                 "ok": True,
-                "tasks": tasks.search(status=status, source=source, keyword=keyword),
-                "stats": tasks.stats(),
+                "tasks": tasks.search(
+                    status=status,
+                    source=source,
+                    keyword=keyword,
+                    date_from=date_from or None,
+                    date_to=date_to or None,
+                ),
+                "stats": tasks.stats(
+                    date_from=date_from or None,
+                    date_to=date_to or None,
+                ),
             }
         )
 

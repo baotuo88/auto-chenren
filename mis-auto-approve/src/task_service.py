@@ -197,13 +197,41 @@ class TaskService:
         status: str | None = None,
         source: str | None = None,
         keyword: str | None = None,
+        date_from: str | None = None,
+        date_to: str | None = None,
         limit: int = 200,
     ) -> list[dict[str, Any]]:
         """按条件筛选任务记录, 供任务记录页的日志检索用。
 
-        status: queued/running/success/failed, None 或 'all' 表示不限。
+        status: queued/running/success/failed/skipped, None 或 'all' 表示不限。
         source: web/mail, None 或 'all' 表示不限。
         keyword: 料号模糊匹配(不区分大小写)。
+        date_from/date_to: 按本地日期(YYYY-MM-DD)过滤 created_at, 含首尾两端; 任一端留空表示不限。
+        """
+        clauses, params = self._filter_clauses(
+            status, source, keyword, date_from, date_to
+        )
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        params.append(max(1, min(int(limit), 1000)))
+        with self._connect() as conn:
+            rows = conn.execute(
+                f"SELECT * FROM tasks {where} ORDER BY created_at DESC LIMIT ?",
+                params,
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    @staticmethod
+    def _filter_clauses(
+        status: str | None,
+        source: str | None,
+        keyword: str | None,
+        date_from: str | None,
+        date_to: str | None,
+    ) -> tuple[list[str], list[Any]]:
+        """构造 search/stats 共用的 WHERE 子句与参数, 保证两者过滤口径完全一致。
+
+        日期用 substr(created_at,1,10) 比较: created_at 是本地时区 ISO 串,
+        前 10 位即 YYYY-MM-DD, 字典序与日期序一致, 可直接做 >=/<= 范围比较。
         """
         clauses: list[str] = []
         params: list[Any] = []
@@ -216,23 +244,30 @@ class TaskService:
         if keyword:
             clauses.append("UPPER(material_code) LIKE ?")
             params.append(f"%{keyword.strip().upper()}%")
-        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
-        params.append(max(1, min(int(limit), 1000)))
-        with self._connect() as conn:
-            rows = conn.execute(
-                f"SELECT * FROM tasks {where} ORDER BY created_at DESC LIMIT ?",
-                params,
-            ).fetchall()
-        return [dict(row) for row in rows]
+        if date_from:
+            clauses.append("substr(created_at, 1, 10) >= ?")
+            params.append(date_from)
+        if date_to:
+            clauses.append("substr(created_at, 1, 10) <= ?")
+            params.append(date_to)
+        return clauses, params
 
-    def stats(self) -> dict[str, int]:
+    def stats(
+        self,
+        date_from: str | None = None,
+        date_to: str | None = None,
+    ) -> dict[str, int]:
         """按状态统计任务数量, 供任务记录页顶部汇总卡片。
 
-        额外返回 today_success: 今天(本地日期)承认成功的料号数量。
+        date_from/date_to: 与 search() 同口径的日期范围, 卡片数字跟随日期筛选变化。
+        today_success 例外: 始终统计今天(本地日期)承认成功的料号数量, 不受日期范围影响。
         """
+        clauses, params = self._filter_clauses(None, None, None, date_from, date_to)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         with self._connect() as conn:
             rows = conn.execute(
-                "SELECT status, COUNT(*) AS cnt FROM tasks GROUP BY status"
+                f"SELECT status, COUNT(*) AS cnt FROM tasks {where} GROUP BY status",
+                params,
             ).fetchall()
             by_status = {row["status"]: int(row["cnt"]) for row in rows}
             today = datetime.now().astimezone().date().isoformat()
