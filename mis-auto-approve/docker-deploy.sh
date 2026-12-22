@@ -3,11 +3,11 @@ set -euo pipefail
 
 cd "$(dirname "$0")"
 
-MODE="${1:-auto}"
+MODE="${1:-internal}"
 case "$MODE" in
-  internal|public|auto) ;;
+  internal) ;;
   *)
-    echo "用法: ./docker-deploy.sh [internal|public|auto]"
+    echo "当前 Docker + Mihomo 部署只支持内网模式: ./docker-deploy.sh [internal]"
     exit 1
     ;;
 esac
@@ -51,6 +51,11 @@ fi
 
 if [[ -z "${WEB_CONFIG_KEY:-}" || -z "${WEB_SESSION_SECRET:-}" ]]; then
   echo "请生成 WEB_CONFIG_KEY 与 WEB_SESSION_SECRET，命令见 .env.example"
+  exit 1
+fi
+
+if [[ -z "${MIS_HTTP_PROXY:-}" ]]; then
+  echo "请在 .env 设置 MIS_HTTP_PROXY 为小主机 Mihomo 的 HTTP/mixed 监听地址"
   exit 1
 fi
 

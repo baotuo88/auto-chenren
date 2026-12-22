@@ -1,17 +1,17 @@
-# MIS 料号自动承认（内网 / 外网双模式）
+# MIS 料号自动承认（Docker + Mihomo 内网模式）
 
-企业微信邮件触发或 Web 手工提交 → 自动登录 CusMade MIS → 点击「承认」。支持内网（`192.168.9.9`）与外网（`www.cusmade.xyz:8008`）双档案自动切换。
+企业微信邮件触发或 Web 手工提交 → MIS 浏览器请求发送给小主机上的 Mihomo → Mihomo 按规则经公司 OpenVPN 访问内网 CusMade MIS（`192.168.9.9`）。
 
 ---
 
 ## 核心功能
 
-- **双路由自适应**：`auto` 模式优先内网，不可达时自动切换外网
+- **复用小主机 Mihomo**：MIS 浏览器和连通性探测通过 Mihomo HTTP/mixed 端口访问内网
 - **Web 管理控制台**：可视化配置 MIS 账号、企业邮箱、网络路由，查看任务记录
 - **邮件自动承认**：IMAP 轮询企业微信邮件，解析料号后自动提交
 - **手工快速承认**：Web 输入料号 → 二次确认 → 后台队列执行
 - **幂等处理**：已承认料号跳过重复提交
-- **验证码 OCR**：外网登录自动识别图形验证码（基于 ddddocr）
+- **验证码 OCR**：按 MIS 登录页实际配置识别图形验证码（基于 ddddocr）
 - **Playwright 会话复用**：登录后保持 Cookie，单会话批量承认，空闲 15 分钟自动回收
 
 ---
@@ -21,8 +21,9 @@
 ### 前置要求
 
 - **部署机**：安装 Docker Engine + Compose 插件
-- **网络**：能访问内网 `192.168.9.9` 或外网 `www.cusmade.xyz:8008`
-- **凭据**：MIS AD 账号密码、企业邮箱 IMAP 授权码（可选）
+- **部署机**：Docker Engine + Compose 插件
+- **VPN**：小主机 Mihomo 已建立公司 OpenVPN 出站并配置内网路由
+- **MIS**：MIS AD 账号密码、企业邮箱 IMAP 授权码（可选）
 
 ### 步骤 1：拉取代码
 
@@ -40,6 +41,10 @@ cp config.example.yaml config.yaml
 cp .env.example .env
 ```
 
+先在小主机 Mihomo 中配置公司 OpenVPN 出站，并设置规则让目标 `192.168.9.9/32` 走该出站。Mihomo 需要启用 HTTP 或 mixed 监听器，并允许 Docker 容器访问该监听地址。不要把 VPN 私钥或账号密码写进本项目。
+
+**重要兼容性限制**：当前 Mihomo OpenVPN 文档要求在“用户名/密码认证”和“客户端证书/私钥认证”中选择一种，不能同时填写。你贴出的配置两种都有。因此，只有公司 VPN 服务端允许仅使用用户名/密码认证时，才能直接由 Mihomo 出站连接。请先让 VPN 管理员确认这一点，再在 Mihomo 里配置，且不要把已泄露的旧私钥继续使用。若服务端必须同时验证客户端证书和 VPN 账号密码，保留独立 OpenVPN sidecar 才能准确使用原始 `.ovpn` 配置。Mihomo 的 OpenVPN 出站从 v1.19.25 起提供，部署机还需确认核心版本足够新。
+
 **编辑 `.env`**：
 
 ```dotenv
@@ -52,7 +57,8 @@ MAIL_USERNAME=
 MAIL_PASSWORD=
 
 # === 运行模式 ===
-DEPLOY_MODE=auto   # auto=自动 | internal=内网 | public=外网
+DEPLOY_MODE=internal
+MIS_HTTP_PROXY=http://host.docker.internal:7890
 
 # === Web 控制台端口 ===
 WEB_PORT=3011
@@ -86,15 +92,12 @@ python3 -c "import secrets; print(secrets.token_hex(32))"
 **编辑 `config.yaml`**（可选，首次可不改，Web 控制台可改）：
 
 ```yaml
-deploy_mode: "auto"  # auto / internal / public
+deploy_mode: "internal"
 
 profiles:
   internal:
     base_url: "http://192.168.9.9"
     captcha: false  # 内网通常无验证码
-  public:
-    base_url: "http://www.cusmade.xyz:8008"
-    captcha: true   # 外网有验证码，会自动 OCR
 
 mail:
   enabled: false  # 首次部署先关闭，登录 Web 控制台后再启用
@@ -108,10 +111,16 @@ mail:
 
 ```bash
 chmod +x docker-deploy.sh
-./docker-deploy.sh auto
+./docker-deploy.sh
 ```
 
-脚本会自动检查 `.env` 必填项、构建镜像、启动容器。
+脚本会检查 `.env` 必填项并启动应用。`MIS_HTTP_PROXY` 默认示例是 `http://host.docker.internal:7890`，要按小主机 Mihomo 实际 HTTP/mixed 监听端口修改。Docker Compose 会将容器内的 `host.docker.internal` 映射到宿主机网关。
+
+检查项目到 Mihomo 的连通性：
+
+```bash
+docker compose exec mis-auto-approve python3 -c "import os,urllib.request; u='http://192.168.9.9/MIS/Public/Default.aspx'; p=os.environ['MIS_HTTP_PROXY']; o=urllib.request.build_opener(urllib.request.ProxyHandler({'http':p,'https':p})); print(o.open(u,timeout=5).status)"
+```
 
 **输出示例**：
 
@@ -129,10 +138,10 @@ chmod +x docker-deploy.sh
 
 登录后可看到四个页面：
 
-1. **运行总览**：当前路由模式、MIS 状态、邮箱监听状态
+1. **运行总览**：当前内网 MIS 状态、邮箱监听状态
 2. **手工承认**：输入料号 → 二次确认 → 后台执行
 3. **任务记录**：查看所有承认任务（Web 手工 / 邮件触发）
-4. **运行配置**：修改 MIS 账号、邮箱、网络路由、管理密码
+4. **运行配置**：修改 MIS 账号、邮箱和管理密码。网络模式保持 `internal`
 
 ### 步骤 5：测试手工承认
 
@@ -267,7 +276,7 @@ pytest -v
 ### `config.yaml`
 
 ```yaml
-deploy_mode: "auto"  # auto=自动探测 | internal=内网 | public=外网
+deploy_mode: "internal"  # Mihomo OpenVPN 内网模式
 
 profiles:
   internal:
@@ -279,14 +288,6 @@ profiles:
     headless: true
     timeout_ms: 30000
     login_retries: 2
-
-  public:
-    base_url: "http://www.cusmade.xyz:8008"
-    approve_page_url: "/MIS/Manager/ERP/ComponentManageAccept.aspx"
-    captcha: true
-    headless: true
-    timeout_ms: 45000
-    login_retries: 5  # 外网验证码可能识别失败，多重试
 
 credentials:
   # 账号密码优先读环境变量 MIS_USERNAME / MIS_PASSWORD
@@ -321,9 +322,10 @@ notify:
 |------|------|------|
 | `MIS_USERNAME` | AD 账号（电脑登录账号） | ✅ 首次启动必填 |
 | `MIS_PASSWORD` | AD 密码 | ✅ 首次启动必填 |
+| `MIS_HTTP_PROXY` | 小主机 Mihomo HTTP/mixed 监听地址 | ✅ |
 | `MAIL_USERNAME` | 企业邮箱完整地址 | ❌ 可在 Web 控制台配置 |
 | `MAIL_PASSWORD` | 邮箱客户端授权码 | ❌ 可在 Web 控制台配置 |
-| `DEPLOY_MODE` | `auto` / `internal` / `public` | ✅ |
+| `DEPLOY_MODE` | Docker + OpenVPN 部署固定为 `internal` | ✅ |
 | `WEB_PORT` | Web 控制台端口 | ✅ 默认 3011 |
 | `WEB_ADMIN_PASSWORD` | 管理员密码（≥10 位） | ✅ |
 | `WEB_CONFIG_KEY` | Fernet 加密密钥 | ✅ |
@@ -355,8 +357,14 @@ source .env
 echo $MIS_USERNAME
 
 # 重新启动
-./docker-deploy.sh auto
+./docker-deploy.sh
 ```
+
+### MIS 无法访问
+
+确认 Mihomo 的公司 OpenVPN 出站已连接，且规则把 `192.168.9.9/32` 指向该出站。检查 `MIS_HTTP_PROXY` 端口，并确认 Mihomo 监听器允许来自 Docker 网桥的连接。应用和连通性探测都会使用该代理。
+
+如果 Mihomo 只监听 `127.0.0.1`，Docker 容器通常无法通过宿主机网关访问它。按 Mihomo/小主机防火墙配置开放一个仅对 Docker 网桥可达的 HTTP/mixed 监听端口，并避免暴露到公网。
 
 ### 2. 无法写入 `/app/data`：`Permission denied`
 

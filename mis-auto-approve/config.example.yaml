@@ -1,9 +1,8 @@
 # 复制为 config.yaml：cp config.example.yaml config.yaml
 # 账号密码请写到 .env，不要写进本文件
 
-# 部署环境：internal | public | auto
-# auto：优先探测内网，不通则外网
-deploy_mode: "auto"
+# 公司 Mihomo OpenVPN 出站连通内网后固定走内网 MIS，避免外网地址不可用时自动回退
+deploy_mode: "internal"
 
 # 内网档案（公司局域网 / 能访问 192.168.9.9 的机器）
 profiles:

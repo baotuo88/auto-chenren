@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import time
 from datetime import datetime
 from pathlib import Path
@@ -58,7 +59,11 @@ class MisClient:
             headless=bool(self.cfg.get("headless", True)),
             args=["--no-sandbox", "--disable-dev-shm-usage"],
         )
-        self._context = self._browser.new_context(ignore_https_errors=True)
+        context_options: dict[str, Any] = {"ignore_https_errors": True}
+        proxy_server = os.getenv("MIS_HTTP_PROXY", "").strip()
+        if proxy_server:
+            context_options["proxy"] = {"server": proxy_server}
+        self._context = self._browser.new_context(**context_options)
         self._page = self._context.new_page()
         self._page.set_default_timeout(int(self.cfg.get("timeout_ms", 30000)))
         # 原生弹窗兜底: 万一某些操作触发浏览器原生 alert/confirm(会阻塞后续

@@ -32,9 +32,9 @@
       {% if settings_section == 'network' %}
       <div class="form-block">
         <h2>部署模式</h2>
-        <p class="field-hint">自动模式优先内网，不可达时切换外网。</p>
+        <p class="field-hint">Docker + Mihomo 部署固定走内网，MIS 请求经小主机 Mihomo 代理。</p>
         <div class="segmented">
-          {% for value, label in [('auto','自动'),('internal','内网'),('public','外网')] %}
+          {% for value, label in [('internal','内网'),('auto','自动'),('public','外网')] %}
           <label>
             <input type="radio" name="deploy_mode" value="{{ value }}" {{ 'checked' if settings.deploy_mode == value }}>
             <span>{{ label }}</span>

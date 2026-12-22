@@ -10,9 +10,13 @@ services:
     env_file:
       - .env
     environment:
-      DEPLOY_MODE: ${DEPLOY_MODE:-auto}
+      DEPLOY_MODE: internal
+      VPN_REQUIRED: "true"
+      MIS_HTTP_PROXY: ${MIS_HTTP_PROXY:-http://host.docker.internal:7890}
       CONFIG_PATH: /app/config.yaml
       TZ: Asia/Shanghai
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     volumes:
       - ./config.yaml:/app/config.yaml:ro
       - ./data:/app/data

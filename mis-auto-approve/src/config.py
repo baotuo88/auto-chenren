@@ -7,7 +7,7 @@ from copy import deepcopy
 from pathlib import Path
 from typing import Any
 from urllib.parse import urljoin
-from urllib.request import urlopen
+from urllib.request import ProxyHandler, build_opener, urlopen
 
 import yaml
 from dotenv import load_dotenv
@@ -99,7 +99,10 @@ def probe_reachable(
 
     url = urljoin(base_url.rstrip("/") + "/", login_path.lstrip("/"))
     try:
-        with urlopen(url, timeout=timeout) as resp:  # noqa: S310
+        proxy = os.getenv("MIS_HTTP_PROXY", "").strip()
+        opener = build_opener(ProxyHandler({"http": proxy, "https": proxy})) if proxy else None
+        response = opener.open(url, timeout=timeout) if opener else urlopen(url, timeout=timeout)
+        with response as resp:  # noqa: S310
             ok = 200 <= getattr(resp, "status", 200) < 500
     except Exception:  # noqa: BLE001
         ok = False
@@ -125,6 +128,8 @@ def resolve_profile(cfg: dict[str, Any], mode: str | None = None) -> tuple[str, 
         raise ValueError("config 缺少 profiles.internal / profiles.public")
 
     chosen = (mode or cfg.get("deploy_mode") or "auto").lower().strip()
+    if os.getenv("VPN_REQUIRED", "").lower() in {"1", "true", "yes", "on"}:
+        chosen = "internal"
     if chosen in ("external", "extranet", "wan"):
         chosen = "public"
     if chosen in ("intranet", "lan"):
