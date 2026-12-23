@@ -32,7 +32,7 @@
       {% if settings_section == 'network' %}
       <div class="form-block">
         <h2>部署模式</h2>
-        <p class="field-hint">Docker + Mihomo 部署固定走内网，MIS 请求经小主机 Mihomo 代理。</p>
+        <p class="field-hint">Docker 部署固定走公司 OpenVPN 内网。VPN 使用独立账号文件，MIS 登录信息在 MIS 账号页配置。</p>
         <div class="segmented">
           {% for value, label in [('internal','内网'),('auto','自动'),('public','外网')] %}
           <label>

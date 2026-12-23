@@ -1,4 +1,33 @@
 services:
+  openvpn:
+    build:
+      context: ./vpn
+    image: mis-openvpn:latest
+    restart: unless-stopped
+    cap_add:
+      - NET_ADMIN
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - type: bind
+        source: ./vpn/CusMade.ovpn
+        target: /etc/openvpn/CusMade.ovpn
+        read_only: true
+        bind:
+          create_host_path: false
+    secrets:
+      - openvpn_auth
+    ports:
+      - "${WEB_PORT:-3011}:8080"
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/vpn-healthcheck"]
+      interval: 15s
+      timeout: 8s
+      retries: 4
+      start_period: 30s
+
   mis-auto-approve:
     build:
       context: .
@@ -7,21 +36,28 @@ services:
     container_name: mis-auto-approve
     restart: unless-stopped
     init: true
+    network_mode: "service:openvpn"
+    depends_on:
+      openvpn:
+        condition: service_healthy
+        restart: true
     env_file:
       - .env
     environment:
       DEPLOY_MODE: internal
       VPN_REQUIRED: "true"
-      MIS_HTTP_PROXY: ${MIS_HTTP_PROXY:-http://host.docker.internal:7890}
+      MIS_HTTP_PROXY: ""
+      HTTP_PROXY: ""
+      HTTPS_PROXY: ""
+      ALL_PROXY: ""
+      http_proxy: ""
+      https_proxy: ""
+      all_proxy: ""
       CONFIG_PATH: /app/config.yaml
       TZ: Asia/Shanghai
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
     volumes:
       - ./config.yaml:/app/config.yaml:ro
       - ./data:/app/data
-    ports:
-      - "${WEB_PORT:-3011}:8080"
     healthcheck:
       test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=5)"]
       interval: 60s
@@ -31,3 +67,7 @@ services:
     security_opt:
       - no-new-privileges:true
     shm_size: 512mb
+
+secrets:
+  openvpn_auth:
+    file: ./vpn/auth.txt

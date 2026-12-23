@@ -9,3 +9,7 @@ data/*.txt
 data/*.log
 !data/.gitkeep
 compose.override.yaml
+vpn/*.ovpn
+vpn/auth.txt
+vpn/*.key
+vpn/*.pem
