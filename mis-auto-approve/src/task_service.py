@@ -50,12 +50,16 @@ class TaskService:
         if self._worker and self._worker.is_alive():
             return
         self._stop.clear()
-        # 启动前把上次进程被强杀留下的 running 任务标为 failed,否则 UI 会一直转圈
-        self._recover_orphaned_running()
+        # queued 任务还没开始外部操作,进程重启后可安全恢复到内存队列。
+        # running 任务可能已向 MIS 提交,保持 failed 并要求核查,避免自动重复承认。
+        pending_ids = self._recover_orphaned_running()
         # 启动时清理过期历史任务, 防止 tasks 表无限增长
         self._cleanup_old_tasks()
+        self._queue = queue.Queue()
         self._worker = threading.Thread(target=self._run, name="approval-worker", daemon=True)
         self._worker.start()
+        for task_id in pending_ids:
+            self._queue.put(task_id)
 
     def stop(self, timeout: float = 10.0) -> None:
         """通知 worker 退出;正在跑的 Playwright 任务无法中断,但会等它自然结束。"""
@@ -63,13 +67,17 @@ class TaskService:
         if self._worker and self._worker.is_alive():
             self._worker.join(timeout=timeout)
 
-    def _recover_orphaned_running(self) -> None:
+    def _recover_orphaned_running(self) -> list[str]:
         with self._connect() as conn:
+            queued = conn.execute(
+                "SELECT id FROM tasks WHERE status = 'queued' ORDER BY created_at, id"
+            ).fetchall()
             conn.execute(
                 "UPDATE tasks SET status = 'failed', message = ?, updated_at = ? "
-                "WHERE status IN ('queued', 'running')",
+                "WHERE status = 'running'",
                 ("进程重启,任务被中断", _now()),
             )
+        return [str(row["id"]) for row in queued]
 
     def _retention_days(self) -> int:
         """读取历史任务保留天数配置。异常/未配置时返回默认值; <=0 表示不清理。"""

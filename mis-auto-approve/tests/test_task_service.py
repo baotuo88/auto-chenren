@@ -64,11 +64,11 @@ def test_recover_orphaned_running_flips_stuck_rows(tmp_path):
     tid_running = svc.submit("WH-A020-CN234", "web")
     tid_queued = svc.submit("WH-A020-CN235", "web")
     svc._update(tid_running, "running", "in flight")
-    # queued 也应该被复原,否则进程重启后 UI 显示排队但永远不会被消费
-    svc._recover_orphaned_running()
+    recovered = svc._recover_orphaned_running()
 
     assert _raw_status(svc.db_path, tid_running) == "failed"
-    assert _raw_status(svc.db_path, tid_queued) == "failed"
+    assert _raw_status(svc.db_path, tid_queued) == "queued"
+    assert recovered == [tid_queued]
 
 
 def test_stop_is_noop_when_not_started(tmp_path):
@@ -96,5 +96,23 @@ def test_worker_continues_after_unexpected_task_exception(tmp_path):
         assert second_processed.wait(timeout=2), "worker stopped after the first task error"
         assert processed == [first, second]
         assert svc._worker is not None and svc._worker.is_alive()
+    finally:
+        svc.stop(timeout=1)
+
+
+def test_start_restores_persisted_queued_tasks(tmp_path):
+    svc = _make_service(tmp_path)
+    task_id = svc.submit("WH-A020-CN239", "web")
+    # 模拟旧进程内存队列丢失,数据库里的 queued 记录仍然存在。
+    lost_id = svc._queue.get_nowait()
+    assert lost_id == task_id
+    svc._queue.task_done()
+    processed = threading.Event()
+    svc._execute = lambda queued_id: processed.set()  # type: ignore[method-assign]
+
+    svc.start()
+    try:
+        assert processed.wait(timeout=2), "worker did not restore the persisted queued task"
+        assert _raw_status(svc.db_path, task_id) == "queued"
     finally:
         svc.stop(timeout=1)
