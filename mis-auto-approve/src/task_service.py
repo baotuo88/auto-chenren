@@ -352,6 +352,15 @@ class TaskService:
                     continue
                 try:
                     self._execute(task_id)
+                except Exception:  # noqa: BLE001
+                    # A transient storage error (for example SQLite "database is locked")
+                    # must not kill the only approval consumer. _execute normally handles
+                    # task failures itself, but its initial status update is outside that
+                    # method's business-error handling and can still raise here.
+                    logger.exception(
+                        "承认工作线程处理任务时发生未处理异常 %s，继续消费后续任务",
+                        task_id,
+                    )
                 finally:
                     self._queue.task_done()
         finally:

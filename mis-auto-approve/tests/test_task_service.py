@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sqlite3
+import threading
 from pathlib import Path
 
 from task_service import TaskService
@@ -74,3 +75,26 @@ def test_stop_is_noop_when_not_started(tmp_path):
     svc = _make_service(tmp_path)
     # 不应抛异常
     svc.stop(timeout=0.1)
+
+
+def test_worker_continues_after_unexpected_task_exception(tmp_path):
+    svc = _make_service(tmp_path)
+    first = svc.submit("WH-A020-CN237", "web")
+    second = svc.submit("WH-A020-CN238", "web")
+    second_processed = threading.Event()
+    processed: list[str] = []
+
+    def execute(task_id: str) -> None:
+        processed.append(task_id)
+        if task_id == first:
+            raise sqlite3.OperationalError("database is locked")
+        second_processed.set()
+
+    svc._execute = execute  # type: ignore[method-assign]
+    svc.start()
+    try:
+        assert second_processed.wait(timeout=2), "worker stopped after the first task error"
+        assert processed == [first, second]
+        assert svc._worker is not None and svc._worker.is_alive()
+    finally:
+        svc.stop(timeout=1)
